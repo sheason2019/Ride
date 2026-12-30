@@ -558,11 +558,7 @@ async fn bridge_axum_to_zenoh(peer_ws: WebSocket, internal_url: String) {
         while let Some(msg) = peer_rx.next().await {
             match msg {
                 Ok(AxumWsMessage::Binary(data)) => {
-                    if zenoh_tx
-                        .send(TungMessage::Binary(data.to_vec()))
-                        .await
-                        .is_err()
-                    {
+                    if zenoh_tx.send(TungMessage::Binary(data)).await.is_err() {
                         break;
                     }
                 }
@@ -590,7 +586,7 @@ async fn bridge_axum_to_zenoh(peer_ws: WebSocket, internal_url: String) {
                 }
                 next = zenoh_rx.next() => match next {
                     Some(Ok(TungMessage::Binary(data))) => {
-                        if peer_tx.send(AxumWsMessage::Binary(data.into())).await.is_err() {
+                        if peer_tx.send(AxumWsMessage::Binary(data)).await.is_err() {
                             break;
                         }
                     }

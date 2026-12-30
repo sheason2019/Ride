@@ -42,6 +42,7 @@ if (!i18n.isInitialized) {
 
 let activeMock: MockStreamHandle | null = null;
 afterEach(() => {
+  vi.restoreAllMocks();
   activeMock?.restore();
   activeMock = null;
   localStorage.clear();
@@ -145,12 +146,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
 
-    if (!URL.createObjectURL) {
-      URL.createObjectURL = vi.fn(() => 'blob:mock-preview');
-    }
-    if (!URL.revokeObjectURL) {
-      URL.revokeObjectURL = vi.fn();
-    }
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-preview');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
 
     const rowAt29: PromptView = {
       id: 'row-29',

@@ -2,7 +2,7 @@
   "extends": "../../ride-tauri/ui/tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
-    "baseUrl": ".",
+    "types": ["vite/client", "node"],
     "paths": {
       "@ride/sdk": ["../../ride-tauri/ui/packages/sdk/src/index.ts"],
       "@ride/ui": ["../../ride-tauri/ui/packages/ui/src/index.ts"],

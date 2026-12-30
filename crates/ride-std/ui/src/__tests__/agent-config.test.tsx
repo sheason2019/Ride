@@ -54,7 +54,7 @@ function makeAgent(id: string, name: string): AgentView {
 }
 
 function makeChatSdk(
-  rpcCall: ReturnType<typeof vi.fn>,
+  rpcCall: (arg: { url: string; request: unknown }) => Promise<unknown>,
   streamPayloads: PeerStreamPayload[] = [],
 ): RideModuleSdk {
   activeMock?.restore();

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 
-const packagesDir = path.resolve(__dirname, '../../packages');
+const packagesDir = path.resolve(import.meta.dirname, '../../packages');
 const TOKENS_CSS_RAW_ID = '\0virtual:tokens-css-raw';
 
 export default defineConfig({

@@ -11,7 +11,7 @@
     "build": "pnpm --filter @ride/shell build"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.13.0",
-    "typescript": "^5.8.0"
+    "@tauri-apps/cli": "^2.13.1",
+    "typescript": "^7.1.2"
   }
 }

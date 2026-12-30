@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import { AlertCircle, CheckCircle2, Download, ExternalLink, RefreshCw, ShieldAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -25,7 +26,7 @@ function formatBytes(bytes: number): string {
   return `${(mb / 1024).toFixed(2)} GB`;
 }
 
-function formatUpdateError(t: (key: string, opts?: Record<string, unknown>) => string, err: HostFailure): string {
+function formatUpdateError(t: TFunction, err: HostFailure): string {
   switch (err.code) {
     case 'update_readonly_location':
       return t('updateErrorReadonlyLocation');

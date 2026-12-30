@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useToast } from '@ride/ui';
@@ -49,7 +50,7 @@ function errorMessage(err: unknown): string {
 }
 
 export function describeModulePermission(
-  t: (k: string, opts?: Record<string, unknown>) => string,
+  t: TFunction,
   perm: string,
   description?: string,
 ): string {

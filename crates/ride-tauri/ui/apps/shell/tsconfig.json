@@ -2,7 +2,7 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
-    "baseUrl": ".",
+    "types": ["vite/client", "node"],
     "paths": {
       "@ride/sdk": ["../../packages/sdk/src/index.ts"],
       "@ride/ui": ["../../packages/ui/src/index.ts"],

@@ -660,7 +660,7 @@ describe('WinUI single-window titlebar tabs on desktop', () => {
     const user = userEvent.setup();
     const callbacks = new Map<number, (ev: { payload: unknown }) => void>();
     let nextCbId = 1;
-    let windowStateHandlerId: number | null = null;
+    const windowStateHandlerIds = new Set<number>();
 
     Object.defineProperty(Navigator.prototype, 'userAgent', {
       configurable: true,
@@ -669,7 +669,7 @@ describe('WinUI single-window titlebar tabs on desktop', () => {
     const invokeSpy = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd === 'plugin:event|listen') {
         if (args?.event === 'ride://window-state' && typeof args.handler === 'number') {
-          windowStateHandlerId = args.handler;
+          windowStateHandlerIds.add(args.handler);
         }
         return args?.handler ?? 1;
       }
@@ -683,6 +683,7 @@ describe('WinUI single-window titlebar tabs on desktop', () => {
       }),
       unregisterCallback: vi.fn((id: number) => {
         callbacks.delete(id);
+        windowStateHandlerIds.delete(id);
       }),
       invoke: invokeSpy,
     };
@@ -722,16 +723,20 @@ describe('WinUI single-window titlebar tabs on desktop', () => {
       () => new DOMRect(simulatedLeft, 8, 200, 32),
     );
 
+    const emitWindowState = (payload: { fullscreen: boolean; maximized: boolean }) => {
+      for (const id of windowStateHandlerIds) {
+        callbacks.get(id)?.({ payload });
+      }
+    };
+
     await waitFor(() => {
-      expect(windowStateHandlerId).not.toBeNull();
+      expect(windowStateHandlerIds.size).toBeGreaterThan(0);
     });
 
     // Enter macOS native fullscreen: tab bar stays mounted, left inset collapses, drag region disabled.
     simulatedLeft = 8;
     act(() => {
-      callbacks.get(windowStateHandlerId!)?.({
-        payload: { fullscreen: true, maximized: false },
-      });
+      emitWindowState({ fullscreen: true, maximized: false });
     });
 
     await waitFor(() => {
@@ -768,9 +773,7 @@ describe('WinUI single-window titlebar tabs on desktop', () => {
     // traffic lights wait until the padding-left transition finishes before fading in.
     simulatedLeft = 88;
     act(() => {
-      callbacks.get(windowStateHandlerId!)?.({
-        payload: { fullscreen: false, maximized: false },
-      });
+      emitWindowState({ fullscreen: false, maximized: false });
     });
 
     await waitFor(() => {
@@ -876,9 +879,8 @@ describe('WinUI single-window titlebar tabs on desktop', () => {
       expect(screen.getByTestId('desktop-tab-central')).toHaveAttribute('aria-selected', 'true');
     });
 
-    await import('motion/react');
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 30));
+    await waitFor(() => {
+      expect(screen.getByTestId('module-detail-view').style.opacity).toBe('1');
     });
 
     const drillInitialSpy = vi.spyOn(DRILL_SLIDE_VARIANTS, 'initial');
@@ -891,10 +893,10 @@ describe('WinUI single-window titlebar tabs on desktop', () => {
         expect(moduleRemove).toHaveBeenCalledWith('ghcr.io/sheason2019/ride-std-chat', false);
         expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
         expect(window.location.hash).toBe('#/central/detail');
+        expect(drillInitialSpy.mock.calls.length).toBeGreaterThan(0);
+        expect(drillExitSpy.mock.calls.length).toBeGreaterThan(0);
       });
-      expect(drillInitialSpy.mock.calls.length).toBeGreaterThan(0);
       expect(drillInitialSpy.mock.calls.every(([dir]) => dir === -1)).toBe(true);
-      expect(drillExitSpy.mock.calls.length).toBeGreaterThan(0);
       expect(drillExitSpy.mock.calls.every(([dir]) => dir === -1)).toBe(true);
     } finally {
       drillInitialSpy.mockRestore();
