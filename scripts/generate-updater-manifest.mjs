@@ -1,17 +1,16 @@
 #!/usr/bin/env node
 /**
- * Generate Tauri v2 + Android unified updater manifest (latest.json) and
- * monotonically update stable.json / beta.json channel manifests.
+ * Generate the Tauri v2 + Android unified updater manifest (latest.json)
+ * attached directly to each GitHub Release.
  *
  * Usage:
  *   node scripts/generate-updater-manifest.mjs \
  *     --dist dist \
  *     --tag v0.1.2-rc.3 \
- *     --repo sheason2019/Ride \
+ *     --repo-url https://github.com/sheason2019/Ride \
  *     --pub-date 2026-12-29T14:00:00Z \
  *     --notes-file /tmp/release-notes.md \
  *     --out dist/latest.json \
- *     [--channels-dir /tmp/updater-channels] \
  *     [--require-desktop-signatures]
  */
 
@@ -23,47 +22,10 @@ import { parseArgs } from "node:util";
 const SEMVER_RE =
   /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?$/;
 
-export function parseSemver(raw) {
+export function normalizeSemverTag(raw) {
   const m = SEMVER_RE.exec(String(raw ?? "").trim());
   if (!m) return null;
-  const prerelease = m[4] ? m[4].split(".") : [];
-  return {
-    normalized: `${m[1]}.${m[2]}.${m[3]}${m[4] ? `-${m[4]}` : ""}`,
-    major: Number(m[1]),
-    minor: Number(m[2]),
-    patch: Number(m[3]),
-    prerelease,
-    isPrerelease: prerelease.length > 0,
-  };
-}
-
-export function compareSemver(aRaw, bRaw) {
-  const a = parseSemver(aRaw);
-  const b = parseSemver(bRaw);
-  if (!a || !b) {
-    throw new Error(`Invalid SemVer comparison: "${aRaw}" vs "${bRaw}"`);
-  }
-  if (a.major !== b.major) return a.major - b.major;
-  if (a.minor !== b.minor) return a.minor - b.minor;
-  if (a.patch !== b.patch) return a.patch - b.patch;
-
-  if (a.prerelease.length === 0 && b.prerelease.length === 0) return 0;
-  if (a.prerelease.length === 0) return 1;
-  if (b.prerelease.length === 0) return -1;
-
-  const len = Math.min(a.prerelease.length, b.prerelease.length);
-  for (let i = 0; i < len; i++) {
-    const ai = a.prerelease[i];
-    const bi = b.prerelease[i];
-    if (ai === bi) continue;
-    const aNum = /^\d+$/.test(ai);
-    const bNum = /^\d+$/.test(bi);
-    if (aNum && bNum) return Number(ai) - Number(bi);
-    if (aNum) return -1;
-    if (bNum) return 1;
-    return ai < bi ? -1 : 1;
-  }
-  return a.prerelease.length - b.prerelease.length;
+  return `${m[1]}.${m[2]}.${m[3]}${m[4] ? `-${m[4]}` : ""}`;
 }
 
 function sha256File(filePath) {
@@ -72,8 +34,15 @@ function sha256File(filePath) {
   return hash.digest("hex");
 }
 
-function assetDownloadUrl(repo, tag, filename) {
-  return `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(filename)}`;
+function assetDownloadUrl(repoUrl, tag, filename) {
+  const base = String(repoUrl)
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/\.git$/, "");
+  if (!/^https:\/\/.+/.test(base)) {
+    throw new Error(`Invalid repository URL "${repoUrl}" (must use https://)`);
+  }
+  return `${base}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(filename)}`;
 }
 
 function findSignedArtifact(distDir, files, predicate, requireSig, label) {
@@ -96,13 +65,13 @@ function findSignedArtifact(distDir, files, predicate, requireSig, label) {
 export function buildUpdaterManifest({
   distDir,
   tag,
-  repo,
+  repoUrl,
   pubDate = new Date().toISOString(),
   notes = "",
   requireDesktopSignatures = false,
 }) {
-  const parsed = parseSemver(tag);
-  if (!parsed) {
+  const version = normalizeSemverTag(tag);
+  if (!version) {
     throw new Error(`Release tag "${tag}" is not valid SemVer`);
   }
 
@@ -123,7 +92,7 @@ export function buildUpdaterManifest({
   if (macos) {
     platforms["darwin-aarch64"] = {
       signature: macos.signature,
-      url: assetDownloadUrl(repo, tag, macos.filename),
+      url: assetDownloadUrl(repoUrl, tag, macos.filename),
     };
   }
 
@@ -137,7 +106,7 @@ export function buildUpdaterManifest({
   if (windows) {
     platforms["windows-x86_64"] = {
       signature: windows.signature,
-      url: assetDownloadUrl(repo, tag, windows.filename),
+      url: assetDownloadUrl(repoUrl, tag, windows.filename),
     };
   }
 
@@ -151,7 +120,7 @@ export function buildUpdaterManifest({
   if (linux) {
     platforms["linux-x86_64"] = {
       signature: linux.signature,
-      url: assetDownloadUrl(repo, tag, linux.filename),
+      url: assetDownloadUrl(repoUrl, tag, linux.filename),
     };
   }
 
@@ -161,54 +130,17 @@ export function buildUpdaterManifest({
   if (androidApk) {
     platforms["android-aarch64"] = {
       signature: "",
-      url: assetDownloadUrl(repo, tag, androidApk),
+      url: assetDownloadUrl(repoUrl, tag, androidApk),
       sha256: sha256File(path.join(distDir, androidApk)),
     };
   }
 
   return {
-    version: parsed.normalized,
+    version,
     notes: String(notes ?? "").trim(),
     pub_date: pubDate,
     platforms,
   };
-}
-
-function readExistingVersion(manifestPath) {
-  if (!fs.existsSync(manifestPath)) return null;
-  let data;
-  try {
-    data = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-  } catch (err) {
-    throw new Error(`Corrupted existing channel manifest "${manifestPath}": ${err.message}`);
-  }
-  if (typeof data?.version !== "string" || !parseSemver(data.version)) {
-    throw new Error(
-      `Existing channel manifest "${manifestPath}" is missing a valid SemVer "version" field`,
-    );
-  }
-  return data.version;
-}
-
-export function updateChannelManifests({ channelsDir, manifest }) {
-  fs.mkdirSync(channelsDir, { recursive: true });
-  const parsed = parseSemver(manifest.version);
-  if (!parsed) {
-    throw new Error(`Invalid manifest version "${manifest.version}"`);
-  }
-
-  const updated = [];
-  const targets = parsed.isPrerelease ? ["beta"] : ["stable", "beta"];
-  for (const channel of targets) {
-    const targetPath = path.join(channelsDir, `${channel}.json`);
-    const existing = readExistingVersion(targetPath);
-    if (existing && compareSemver(manifest.version, existing) < 0) {
-      continue;
-    }
-    fs.writeFileSync(targetPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
-    updated.push(channel);
-  }
-  return updated;
 }
 
 function main() {
@@ -216,18 +148,17 @@ function main() {
     options: {
       dist: { type: "string" },
       tag: { type: "string" },
-      repo: { type: "string" },
+      "repo-url": { type: "string" },
       "pub-date": { type: "string" },
       "notes-file": { type: "string" },
       out: { type: "string" },
-      "channels-dir": { type: "string" },
       "require-desktop-signatures": { type: "boolean", default: false },
     },
   });
 
-  if (!values.dist || !values.tag || !values.repo || !values.out) {
+  if (!values.dist || !values.tag || !values["repo-url"] || !values.out) {
     console.error(
-      "Usage: generate-updater-manifest.mjs --dist <dir> --tag <tag> --repo <owner/repo> --out <file> [--pub-date <iso>] [--notes-file <file>] [--channels-dir <dir>] [--require-desktop-signatures]",
+      "Usage: generate-updater-manifest.mjs --dist <dir> --tag <tag> --repo-url <https://host/owner/repo> --out <file> [--pub-date <iso>] [--notes-file <file>] [--require-desktop-signatures]",
     );
     process.exit(2);
   }
@@ -240,7 +171,7 @@ function main() {
   const manifest = buildUpdaterManifest({
     distDir: values.dist,
     tag: values.tag,
-    repo: values.repo,
+    repoUrl: values["repo-url"],
     pubDate: values["pub-date"] || new Date().toISOString(),
     notes,
     requireDesktopSignatures: Boolean(values["require-desktop-signatures"]),
@@ -249,20 +180,11 @@ function main() {
   fs.mkdirSync(path.dirname(path.resolve(values.out)), { recursive: true });
   fs.writeFileSync(values.out, JSON.stringify(manifest, null, 2) + "\n", "utf8");
 
-  let updatedChannels = [];
-  if (values["channels-dir"]) {
-    updatedChannels = updateChannelManifests({
-      channelsDir: values["channels-dir"],
-      manifest,
-    });
-  }
-
   console.log(
     JSON.stringify(
       {
         version: manifest.version,
         platforms: Object.keys(manifest.platforms),
-        updated_channels: updatedChannels,
       },
       null,
       2,
