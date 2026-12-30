@@ -279,33 +279,24 @@ fn render_pending_permission_modal(
     } else {
         "权限审批".to_string()
     };
-    let mut lines = vec![
-        h::text(
-            format!("调用方: {}", req.caller),
-            DomStyle::col().fg(Tone::Default).bold(),
-        ),
-        h::text(
-            format!("权限:   {}", req.permission),
-            DomStyle::col().fg(Tone::Warning).bold(),
-        ),
-    ];
-    if req.call_chain.len() > 1 {
-        lines.push(h::text(
-            format!("调用链: {}", req.call_chain.join(" → ")),
-            DomStyle::col().fg(Tone::Muted),
-        ));
-    }
+    let mut lines = Vec::new();
     if !req.description.is_empty() {
         lines.push(h::text(
-            format!("说明:   {}", req.description),
-            DomStyle::col().fg(Tone::Default),
+            req.description.clone(),
+            DomStyle::col().fg(Tone::Warning).bold(),
         ));
     }
+    lines.push(h::text(
+        format!("模块: {}  ·  权限: {}", req.caller, req.permission),
+        DomStyle::col().fg(Tone::Default),
+    ));
     if let Some(detail) = &req.detail {
         lines.push(h::text(
-            format!("详情:   {detail}"),
-            DomStyle::col().fg(Tone::Default),
+            format!("操作: {detail}"),
+            DomStyle::col().fg(Tone::Accent).bold(),
         ));
+    } else if !req.reason.is_empty() && req.reason != req.description {
+        lines.push(h::text(req.reason.clone(), DomStyle::col().fg(Tone::Muted)));
     }
     lines.push(h::text("", DomStyle::col()));
     let buttons = [
@@ -313,6 +304,7 @@ fn render_pending_permission_modal(
         ("perm:allow-always", "[2] 始终允许", Tone::Success),
         ("perm:deny-once", "[3/Esc] 拒绝", Tone::Warning),
         ("perm:deny-always", "[4] 始终拒绝", Tone::Error),
+        ("perm:open-settings", "[5] 权限设置", Tone::Secondary),
     ];
     let btn_row = h::row(
         DomStyle::row().h(1).gap(2),

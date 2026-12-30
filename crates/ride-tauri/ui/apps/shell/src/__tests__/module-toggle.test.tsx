@@ -17,7 +17,7 @@ function makeBridge() {
   return {
     moduleSetEnabled: vi
       .fn()
-      .mockResolvedValue({ id: 'local/demo', version: '0.1.0', enabled: true, pending: [] }),
+      .mockResolvedValue({ id: 'local/demo', version: '0.1.0', enabled: true }),
     moduleVersion: vi
       .fn()
       .mockResolvedValue({ peer: { version: '0.1.0' }, central: { version: '0.1.0' } }),
@@ -33,7 +33,6 @@ function makeModule(overrides: Partial<ModuleView> = {}): ModuleView {
     disabled: false,
     defined_permissions: [],
     required_permissions: [],
-    pending_permissions: [],
     has_wasm: true,
     has_assets: false,
     essential: false,
@@ -86,8 +85,8 @@ function renderExtensions(modules: ModuleView[], bridge: HostBridge = makeBridge
   };
 }
 
-describe('Single-module OCI package toggles and approvals', () => {
-  it('toggles an individual OCI module package via context menu and approves pending permissions', async () => {
+describe('Single-module OCI package toggles and sandbox permissions', () => {
+  it('toggles an individual OCI module package via context menu without blocking approval walls', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const bridge = makeBridge();
@@ -96,15 +95,13 @@ describe('Single-module OCI package toggles and approvals', () => {
         makeModule({ id: 'local/mod-a', enabled: true }),
         makeModule({
           id: 'local/mod-b',
-          enabled: false,
-          pending_permissions: ['kernel/host/fs'],
+          enabled: true,
           required_permissions: [
             {
               permission: 'kernel/host/fs',
               provider: 'host/kernel',
               description: 'Read and write host filesystem',
               default_permission: 'approve',
-              pending: true,
             },
           ],
         }),
@@ -113,16 +110,11 @@ describe('Single-module OCI package toggles and approvals', () => {
     );
 
     expect(screen.queryByRole('button', { name: 'Disable' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
     fireEvent.contextMenu(screen.getByTestId('central-module-row-local/mod-a'));
     await user.click(await screen.findByTestId('module-context-toggle-local/mod-a'));
     await waitFor(() => {
       expect(bridge.moduleSetEnabled).toHaveBeenCalledWith('local/mod-a', false, []);
-    });
-
-    await user.click(screen.getByRole('button', { name: 'Approve' }));
-    await user.click(screen.getByTestId('module-approve-confirm-btn'));
-    await waitFor(() => {
-      expect(bridge.moduleSetEnabled).toHaveBeenCalledWith('local/mod-b', true, ['kernel/host/fs']);
     });
   });
 
@@ -175,7 +167,6 @@ describe('Single-module OCI package toggles and approvals', () => {
         id: 'ghcr.io/sheason2019/ride-std-sources',
         version: '0.1.0',
         enabled: true,
-        pending: [],
         last_error: 'module `ride-std-sources` init failed: acl denied',
       }),
     } as unknown as HostBridge;
@@ -249,35 +240,14 @@ describe('Single-module OCI package toggles and approvals', () => {
     });
   });
 
-  it('surfaces hidden transitive dependency approvals on explicit meta-modules and flat detail lists', async () => {
+  it('runs modules in sandbox without install-time approval buttons', async () => {
     await i18n.changeLanguage('en');
-    const user = userEvent.setup();
-    const bridge = {
-      ...makeBridge(),
-      moduleSetEnabled: vi.fn().mockResolvedValue({
-        id: 'ghcr.io/sheason2019/ride-std-ext-dispatch',
-        version: '0.1.2',
-        enabled: true,
-        pending: [],
-      }),
-    } as unknown as HostBridge;
+    const bridge = makeBridge();
 
-    const meta = makeModule({
-      id: 'ghcr.io/sheason2019/ride-std-ext',
-      version: '0.1.2',
-      has_wasm: false,
-      explicit: true,
-      dependencies: [
-        {
-          package: 'ghcr.io/sheason2019/ride-std-ext-dispatch',
-          version: '0.1.0',
-        },
-      ],
-    });
-    const hiddenDep = makeModule({
+    const dispatch = makeModule({
       id: 'ghcr.io/sheason2019/ride-std-ext-dispatch',
       version: '0.1.2',
-      enabled: false,
+      enabled: true,
       explicit: false,
       required_permissions: [
         {
@@ -285,45 +255,31 @@ describe('Single-module OCI package toggles and approvals', () => {
           provider: 'host/kernel',
           description: 'Read and write host filesystem',
           default_permission: 'approve',
-          pending: true,
         },
         {
           permission: 'kernel/host/exec',
           provider: 'host/kernel',
           description: 'Run host processes',
           default_permission: 'approve',
-          pending: true,
         },
       ],
-      pending_permissions: ['kernel/host/fs', 'kernel/host/exec'],
     });
-    const modules = [meta, hiddenDep];
+    const modules = [dispatch];
 
     renderExtensions(modules, bridge);
 
-    const row = screen.getByTestId('central-module-row-ghcr.io/sheason2019/ride-std-ext');
-    expect(row.querySelector('[aria-label="approval needed"]')).toBeInTheDocument();
-    await user.click(screen.getByTestId('module-approve-row-btn-ghcr.io/sheason2019/ride-std-ext'));
-
+    const row = screen.getByTestId('central-module-row-ghcr.io/sheason2019/ride-std-ext-dispatch');
+    expect(row.querySelector('[aria-label="running"]')).toBeInTheDocument();
     expect(
-      await screen.findByText('Approve ghcr.io/sheason2019/ride-std-ext-dispatch'),
-    ).toBeInTheDocument();
-    await user.click(screen.getByTestId('module-approve-confirm-btn'));
-
-    await waitFor(() => {
-      expect(bridge.moduleSetEnabled).toHaveBeenCalledWith(
-        'ghcr.io/sheason2019/ride-std-ext-dispatch',
-        true,
-        ['kernel/host/fs', 'kernel/host/exec'],
-      );
-    });
+      screen.queryByTestId('module-approve-row-btn-ghcr.io/sheason2019/ride-std-ext-dispatch'),
+    ).not.toBeInTheDocument();
 
     function DetailHarness() {
       const mgr = useModuleManager({ bridge, onRefreshModules: vi.fn().mockResolvedValue(undefined) });
       return (
         <TooltipProvider>
           <ModuleDetailView
-            module={meta}
+            module={dispatch}
             allModules={modules}
             drillDirection={1}
             incompatibleModules={new Set()}
@@ -344,12 +300,8 @@ describe('Single-module OCI package toggles and approvals', () => {
       </RideMotionProvider>,
     );
 
-    const depItem = screen.getByTestId('module-dep-item-ghcr.io/sheason2019/ride-std-ext-dispatch');
-    expect(depItem).toBeInTheDocument();
-    expect(
-      screen.getByTestId('module-dep-approve-ghcr.io/sheason2019/ride-std-ext-dispatch'),
-    ).toBeInTheDocument();
-    expect(screen.getByTestId('module-approve-dep-btn')).toBeInTheDocument();
+    expect(screen.queryByTestId('module-deps-tree')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
   });
 
   it('keeps ride-std purely safe with zero dangerous permissions and places dispatch under ride-std-ext', () => {
@@ -360,7 +312,7 @@ describe('Single-module OCI package toggles and approvals', () => {
     const readJson = (p: string) => JSON.parse(fs.readFileSync(p, 'utf8')) as {
       id: string;
       essential?: boolean;
-      packages?: Array<{ package?: string; version?: string }>;
+      wasm?: string;
       asyncapi?: {
         channels?: Record<string, { address?: string }>;
         operations?: Record<string, { action?: string; channel?: { $ref?: string } }>;
@@ -368,38 +320,26 @@ describe('Single-module OCI package toggles and approvals', () => {
     };
     const channelAddresses = (m: ReturnType<typeof readJson>) =>
       Object.values(m.asyncapi?.channels ?? {}).map((c) => c.address ?? '');
-    const hostPrivileged = new Set(['kernel/host/fs', 'kernel/host/exec', 'kernel/host/env']);
+    const hostPrivileged = new Set(['kernel/host/fs', 'kernel/host/exec']);
 
-    const stdMeta = readJson(path.join(stdDir, 'module.json'));
-    const stdManifests = [
-      stdMeta,
-      ...fs
-        .readdirSync(stdDir, { withFileTypes: true })
-        .filter((d) => d.isDirectory() && d.name.startsWith('ride-std-'))
-        .map((d) => readJson(path.join(stdDir, d.name, 'module.json'))),
-    ];
+    const stdManifests = fs
+      .readdirSync(stdDir, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && d.name.startsWith('ride-std-'))
+      .map((d) => readJson(path.join(stdDir, d.name, 'module.json')));
 
+    expect(stdManifests.length).toBe(4);
     for (const manifest of stdManifests) {
+      expect(manifest.wasm, manifest.id).toBeTruthy();
       expect(
         channelAddresses(manifest).filter((p) => hostPrivileged.has(p)),
         manifest.id,
       ).toEqual([]);
-      for (const dep of manifest.packages ?? []) {
-        expect(dep.package ?? '', manifest.id).not.toContain('ride-std-ext-');
-      }
     }
-
-    const extMeta = readJson(path.join(extDir, 'module.json'));
-    expect(extMeta.packages).toContainEqual(
-      expect.objectContaining({
-        package: 'ghcr.io/sheason2019/ride-std-ext-dispatch',
-      }),
-    );
 
     const extDispatch = readJson(path.join(extDir, 'ride-std-ext-dispatch/module.json'));
     expect(extDispatch.essential).toBeFalsy();
     expect(channelAddresses(extDispatch).filter((p) => hostPrivileged.has(p))).toEqual(
-      expect.arrayContaining(['kernel/host/fs', 'kernel/host/exec', 'kernel/host/env']),
+      expect.arrayContaining(['kernel/host/fs', 'kernel/host/exec']),
     );
   });
 
@@ -414,13 +354,11 @@ describe('Single-module OCI package toggles and approvals', () => {
           id: 'ghcr.io/acme/blocked-mod',
           version: '0.1.2',
           enabled: false,
-          pending: [],
         })
         .mockResolvedValueOnce({
           id: 'ghcr.io/acme/disabled-mod',
           version: '0.1.2',
           enabled: false,
-          pending: [],
           warnings: ['waiting for dependency `ghcr.io/acme/provider` (disabled)'],
         }),
     } as unknown as HostBridge;

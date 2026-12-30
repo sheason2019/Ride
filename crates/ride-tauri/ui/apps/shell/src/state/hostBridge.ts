@@ -23,6 +23,8 @@ import type {
   HostFailure,
   PendingApprovalRequest,
   PermissionDecision,
+  PermissionEnsureMode,
+  PermissionEnsureResponse,
   RemoteModulePreview,
   RuntimeApprovalDecision,
   SharedStateMap,
@@ -43,7 +45,6 @@ export interface HostBridge {
   moduleInspectRemote?(spec: string): Promise<RemoteModulePreview>;
   moduleInstallBytes(bytes: Uint8Array, approve?: string[]): Promise<ModuleReport>;
   moduleInstallPath?(path: string, approve?: string[]): Promise<ModuleReport>;
-  moduleRollback?(id: string): Promise<ModuleReport>;
   moduleSetEnabled(id: string, enabled: boolean, approve?: string[]): Promise<ModuleReport>;
   moduleRemove?(id: string, purge?: boolean): Promise<unknown>;
   moduleVersion?(): Promise<{ peer: unknown; central: unknown }>;
@@ -68,6 +69,11 @@ export interface HostBridge {
     permission: string,
     decision: PermissionDecision,
   ): Promise<ModuleReport>;
+  permissionEnsure?(
+    packageId: string,
+    permission: string,
+    opts?: { mode?: PermissionEnsureMode; detail?: string; guide?: boolean },
+  ): Promise<PermissionEnsureResponse>;
   modulesList(): Promise<ModuleView[]>;
   candidateList?(): Promise<CandidateCatalogSnapshot>;
   candidateSubscribe?(reference: string): Promise<CandidateSourceView>;
@@ -115,16 +121,23 @@ function createBrowserDevStub(): HostBridge {
     bootRetry: async () => unavailable(),
     centralSwitch: async (url) => unavailable(url),
     centralForget: async () => [],
-    moduleInstallUrl: async (id) => ({ id, version: '0.0.0', enabled: false, pending: [] }),
-    moduleInstallBytes: async () => ({ id: '', version: '0.0.0', enabled: false, pending: [] }),
-    moduleSetEnabled: async (id, enabled) => ({ id, version: '0.0.0', enabled, pending: [] }),
+    moduleInstallUrl: async (id) => ({ id, version: '0.0.0', enabled: false }),
+    moduleInstallBytes: async () => ({ id: '', version: '0.0.0', enabled: false }),
+    moduleSetEnabled: async (id, enabled) => ({ id, version: '0.0.0', enabled }),
     permissionsPending: async () => [],
     permissionResolve: async () => false,
     permissionSetGrant: async (packageId) => ({
       id: packageId,
       version: '0.0.0',
       enabled: false,
-      pending: [],
+    }),
+    permissionEnsure: async (packageId, permission) => ({
+      granted: false,
+      status: 'needs_settings',
+      permission,
+      decision: null,
+      default_permission: 'reject',
+      settings_route: `/central/modules/${encodeURIComponent(packageId)}?permission=${encodeURIComponent(permission)}`,
     }),
     modulesList: async () => [],
     aboutInfo: async () => ({

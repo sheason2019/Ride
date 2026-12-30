@@ -1,18 +1,16 @@
-//! Milestone M1 integration tests for CNCF Wasm OCI metadata extraction,
-//! zero-WASM Meta-Packages, and direct `<module_id>` target routing.
+//! Milestone M1 integration tests for CNCF Wasm OCI metadata extraction
+//! and direct `<module_id>` target routing.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 
-use ride_kernel::module::{
-    ModuleLoader, OCI_INDEX_MEDIA_TYPE, WasmOciConfig, pack_module_dir_to_oci_tar,
-};
+use ride_kernel::module::{OCI_INDEX_MEDIA_TYPE, WasmOciConfig, pack_module_dir_to_oci_tar};
 use ride_kernel::wasm::{
     ModuleContext, ModuleManifest, PROTOCOL_VERSION, PermissionGrants, WasmModule, WasmRuntime,
 };
-use ride_kernel::{KernelConfig, KernelRuntime, NodeRole, Orchestrator, RidePaths};
+use ride_kernel::{KernelConfig, KernelRuntime, RidePaths};
 use serde_json::json;
 
 fn hello_fixture_wasm() -> Vec<u8> {
@@ -109,59 +107,6 @@ fn wasm_oci_config_records_component_exports_and_imports_via_wasmparser() {
         "missing bus import: {:?}",
         comp.imports
     );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn zero_wasm_meta_package_installs_lists_toggles_and_removes() {
-    let tmp = tempfile::tempdir().unwrap();
-    let src = tmp.path().join("meta");
-    std::fs::create_dir_all(&src).unwrap();
-    std::fs::write(
-        src.join("module.json"),
-        json!({
-            "id": "ghcr.io/ride/coding-preset",
-            "version": "0.1.0",
-            "protocol": PROTOCOL_VERSION,
-            "packages": [
-                { "package": "ghcr.io/ride/agent", "version": "^0.1", "optional": true }
-            ]
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let tar = pack_module_dir_to_oci_tar(&src).expect("pack meta-package");
-
-    let home = tmp.path().join("home");
-    let paths = RidePaths::new(&home);
-    let loader = Arc::new(ModuleLoader::new(ride_kernel::module::LoaderContext::new(
-        WasmRuntime::new().unwrap(),
-        paths,
-        NodeRole::Central,
-    )));
-    let orch = Orchestrator::new();
-    let report = loader
-        .install(&orch.bus(), &tar, &[])
-        .await
-        .expect("meta-package installs");
-    assert!(report.installed && report.enabled);
-    assert!(loader.peer_manifest().unwrap().modules.is_empty());
-
-    let views = loader.list_views().unwrap();
-    assert_eq!(views.len(), 1);
-    assert_eq!(views[0].id, "ghcr.io/ride/coding-preset");
-    assert_eq!(views[0].dependencies.len(), 1);
-    assert_eq!(views[0].dependencies[0].package, "ghcr.io/ride/agent");
-
-    let disabled = loader
-        .set_enabled(&orch.bus(), "ghcr.io/ride/coding-preset", false, &[])
-        .await
-        .unwrap();
-    assert!(!disabled.enabled);
-    loader
-        .remove(&orch.bus(), "ghcr.io/ride/coding-preset", true)
-        .await
-        .unwrap();
-    assert!(loader.list_views().unwrap().is_empty());
 }
 
 fn greeter_asyncapi(action: &str) -> serde_json::Value {

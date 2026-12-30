@@ -21,12 +21,12 @@ pub use crate::permissions::{
     PermissionDecision, PermissionDefinitionView, PermissionGrantView, PermissionGrants,
     RuntimeApprovalDecision,
 };
+pub(crate) use crate::zenoh_proto::ZenohGuard;
 pub use crate::zenoh_proto::wasm_executor;
 pub use crate::zenoh_proto::{
     BusCongestion, BusPriority, ContributionData, DeliveryStream, GatherOptions, GatherScope,
     LivelinessEventData, PublishTarget, RequestNode, RequestOptions,
 };
-pub(crate) use crate::zenoh_proto::{ZenohGuard, run_zenoh_sync};
 pub use bindings::ride::kernel::{process, sys};
 pub use host::HostState;
 #[cfg(test)]

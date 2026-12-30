@@ -54,14 +54,12 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
     moduleInstallUrl: vi.fn().mockResolvedValue({
       id: 'ride-std',
       version: '0.1.0',
-      enabled: false,
-      pending: ['kernel/host/fs', 'kernel/host/exec'],
+      enabled: true,
     }),
     moduleInstallBytes: vi.fn().mockResolvedValue({
       id: 'local-std',
       version: '0.1.0',
       enabled: true,
-      pending: [],
     }),
     candidateList: vi.fn().mockResolvedValue({ sources: [], modules: [] }),
     candidateUpgrade: vi.fn().mockResolvedValue({ results: [], succeeded: 0, failed: 0 }),
@@ -69,7 +67,6 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
       id: 'ride-std',
       version: '0.1.0',
       enabled: true,
-      pending: [],
     }),
     moduleRemove: vi.fn().mockResolvedValue({}),
     modulesList: vi.fn().mockResolvedValue([]),
@@ -378,7 +375,6 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
             decision: 'allow',
           },
         ],
-        pending_permissions: [],
         has_wasm: true,
         has_assets: false,
         essential: true,
@@ -443,7 +439,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     expect(moduleHeader.className).toContain('items-center');
     expect(moduleHeader.children[0]).toBe(within(moduleView).getByTestId('module-detail-back-btn'));
     expect(within(moduleView).getByTestId('module-detail-meta')).toHaveTextContent('0.4.2');
-    expect(within(moduleView).getByTestId('module-deps-tree')).toBeInTheDocument();
+    expect(within(moduleView).queryByTestId('module-deps-tree')).not.toBeInTheDocument();
     expect(within(moduleView).queryByTestId('module-provides-list')).not.toBeInTheDocument();
 
     const permsList = within(moduleView).getByTestId('module-permissions-list');
@@ -627,23 +623,22 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     });
   });
 
-  it('opens install dialog from header action, installs ride-std, approves permissions, and enters Tier-2 L2 Chat iframe', async () => {
+  it('opens install dialog from header action, installs ride-std directly into sandbox, and enters Tier-2 L2 Chat iframe', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
-    let enabled = false;
+    let installed = false;
     const bridge = makeBridge({
-      moduleSetEnabled: vi.fn().mockImplementation(async () => {
-        enabled = true;
+      moduleInstallUrl: vi.fn().mockImplementation(async () => {
+        installed = true;
         return {
           id: 'ride-std',
           version: '0.1.0',
           enabled: true,
-          pending: [],
         };
       }),
       uiModulesList: vi.fn().mockImplementation(async () =>
-        enabled ? sampleRideStdUiModules : [],
+        installed ? sampleRideStdUiModules : [],
       ),
       subscribeHostEvents: vi.fn().mockImplementation(async (cb) => {
         eventCb = cb;
@@ -677,14 +672,9 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     await user.click(screen.getByTestId('module-install-url-btn'));
 
     await waitFor(() => {
-      expect(screen.getByText('Approve ride-std')).toBeInTheDocument();
+      expect(bridge.moduleInstallUrl).toHaveBeenCalledWith('ride-org/ride-std', []);
       expect(screen.queryByTestId('central-module-install-dialog')).not.toBeInTheDocument();
     });
-    await user.click(screen.getByRole('button', { name: 'Approve and enable' }));
-    expect(bridge.moduleSetEnabled).toHaveBeenCalledWith('ride-std', true, [
-      'kernel/host/fs',
-      'kernel/host/exec',
-    ]);
 
     act(() => {
       eventCb!({
@@ -710,28 +700,14 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     });
   });
 
-  it('pre-inspects OCI spec permissions before pulling layers', async () => {
+  it('installs OCI specs directly into sandbox without blocking approval dialogs', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const bridge = makeBridge({
-      moduleInspectRemote: vi.fn().mockResolvedValue({
-        id: 'ghcr.io/ride/oci-demo',
-        version: '0.2.0',
-        protocol: '0.1.2',
-        reference: 'ghcr.io/ride/oci-demo:protocol-0.1.2',
-        digest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-        config_digest: 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
-        permissions: ['kernel/host/fs', 'kernel/host/exec'],
-        total_layer_bytes: 1024,
-        missing_layer_bytes: 512,
-        layer_count: 2,
-        missing_layer_count: 1,
-      }),
       moduleInstallUrl: vi.fn().mockResolvedValue({
         id: 'ghcr.io/ride/oci-demo',
         version: '0.2.0',
         enabled: true,
-        pending: [],
       }),
     });
 
@@ -749,136 +725,9 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     await user.click(screen.getByTestId('module-install-url-btn'));
 
     await waitFor(() => {
-      expect(screen.getByText('Approve ghcr.io/ride/oci-demo')).toBeInTheDocument();
+      expect(bridge.moduleInstallUrl).toHaveBeenCalledWith('ghcr.io/ride/oci-demo', []);
+      expect(screen.queryByTestId('central-module-install-dialog')).not.toBeInTheDocument();
     });
-    expect(bridge.moduleInspectRemote).toHaveBeenCalledWith('ghcr.io/ride/oci-demo');
-    expect(bridge.moduleInstallUrl).not.toHaveBeenCalled();
-
-    await user.click(screen.getByRole('button', { name: 'Approve and enable' }));
-    await waitFor(() => {
-      expect(bridge.moduleInstallUrl).toHaveBeenCalledWith('ghcr.io/ride/oci-demo', [
-        'kernel/host/fs',
-        'kernel/host/exec',
-      ]);
-    });
-  });
-
-  it('shows the real backend error inside the approval dialog on failure', async () => {
-    await i18n.changeLanguage('en');
-    const user = userEvent.setup();
-    const bridge = makeBridge({
-      moduleInspectRemote: vi.fn().mockResolvedValue({
-        id: 'ghcr.io/ride/oci-demo',
-        version: '0.2.0',
-        protocol: '0.1.2',
-        reference: 'ghcr.io/ride/oci-demo:protocol-0.1.2',
-        digest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-        config_digest: 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
-        permissions: ['kernel/host/fs'],
-        total_layer_bytes: 1024,
-        missing_layer_bytes: 512,
-        layer_count: 2,
-        missing_layer_count: 1,
-      }),
-      moduleInstallUrl: vi.fn().mockRejectedValue({
-        code: 'refused',
-        message: 'module `oci-demo` init failed: Operation not permitted (os error 63)',
-        status: null,
-        detail: null,
-      }),
-    });
-
-    render(<App bridge={bridge} />);
-    await waitFor(() => {
-      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
-    });
-    await user.click(screen.getByTestId('central-item-__local__'));
-    await waitFor(() => {
-      expect(screen.getByTestId('central-install-toggle-btn')).toBeInTheDocument();
-    });
-    await user.click(screen.getByTestId('central-install-toggle-btn'));
-    const input = await screen.findByLabelText('Module link');
-    await user.type(input, 'ghcr.io/ride/oci-demo');
-    await user.click(screen.getByTestId('module-install-url-btn'));
-    await waitFor(() => {
-      expect(screen.getByText('Approve ghcr.io/ride/oci-demo')).toBeInTheDocument();
-    });
-
-    await user.click(screen.getByTestId('module-approve-confirm-btn'));
-
-    await waitFor(() => {
-      expect(screen.getByTestId('module-approval-error')).toHaveTextContent(
-        'module `oci-demo` init failed: Operation not permitted (os error 63)',
-      );
-    });
-    expect(screen.queryByText('[object Object]')).not.toBeInTheDocument();
-    expect(screen.getByText('Approve ghcr.io/ride/oci-demo')).toBeInTheDocument();
-    expect(screen.getByTestId('module-approve-confirm-btn')).not.toBeDisabled();
-    expect(bridge.moduleInstallUrl).toHaveBeenCalledWith('ghcr.io/ride/oci-demo', ['kernel/host/fs']);
-  });
-
-  it('disables approve and cancel while the approval install is in flight', async () => {
-    await i18n.changeLanguage('en');
-    const user = userEvent.setup();
-    let resolveInstall: (value: unknown) => void = () => {};
-    const moduleInstallUrl = vi.fn().mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          resolveInstall = resolve;
-        }),
-    );
-    const bridge = makeBridge({
-      moduleInspectRemote: vi.fn().mockResolvedValue({
-        id: 'ghcr.io/ride/oci-demo',
-        version: '0.2.0',
-        protocol: '0.1.2',
-        reference: 'ghcr.io/ride/oci-demo:protocol-0.1.2',
-        digest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-        config_digest: 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
-        permissions: ['kernel/host/fs'],
-        total_layer_bytes: 1024,
-        missing_layer_bytes: 512,
-        layer_count: 2,
-        missing_layer_count: 1,
-      }),
-      moduleInstallUrl,
-    });
-
-    render(<App bridge={bridge} />);
-    await waitFor(() => {
-      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
-    });
-    await user.click(screen.getByTestId('central-item-__local__'));
-    await waitFor(() => {
-      expect(screen.getByTestId('central-install-toggle-btn')).toBeInTheDocument();
-    });
-    await user.click(screen.getByTestId('central-install-toggle-btn'));
-    const input = await screen.findByLabelText('Module link');
-    await user.type(input, 'ghcr.io/ride/oci-demo');
-    await user.click(screen.getByTestId('module-install-url-btn'));
-    await waitFor(() => {
-      expect(screen.getByText('Approve ghcr.io/ride/oci-demo')).toBeInTheDocument();
-    });
-
-    const confirm = screen.getByTestId('module-approve-confirm-btn');
-    await user.click(confirm);
-    await waitFor(() => {
-      expect(confirm).toBeDisabled();
-    });
-    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
-    const approveRing = confirm.querySelector('[role="progressbar"]')!;
-    expect(approveRing.getAttribute('class')?.split(/\s+/)).toContain('ride-spinner');
-    expect(approveRing.getAttribute('class')?.split(/\s+/)).not.toContain('text-primary');
-    expect(approveRing.querySelector('path')?.getAttribute('stroke')).toBe('currentColor');
-
-    await user.click(confirm);
-    expect(moduleInstallUrl).toHaveBeenCalledTimes(1);
-
-    resolveInstall({ id: 'ghcr.io/ride/oci-demo', version: '0.2.0', enabled: true, pending: [] });
-    await waitFor(() => {
-      expect(screen.queryByTestId('module-approve-confirm-btn')).not.toBeInTheDocument();
-    });
-    expect(moduleInstallUrl).toHaveBeenCalledWith('ghcr.io/ride/oci-demo', ['kernel/host/fs']);
   });
 
   it('keeps the module install dialog closed by default and shows the full form on demand', async () => {
@@ -919,7 +768,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     const moduleInstallUrl = vi
       .fn()
       .mockRejectedValueOnce(new Error('install boom'))
-      .mockResolvedValue({ id: 'demo', version: '0.1.0', enabled: true, pending: [] });
+      .mockResolvedValue({ id: 'demo', version: '0.1.0', enabled: true });
     render(<App bridge={makeBridge({ moduleInstallUrl })} />);
 
     await waitFor(() => {
@@ -986,7 +835,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     expect(installRing.getAttribute('class')?.split(/\s+/)).not.toContain('text-primary');
     expect(installRing.querySelector('path')?.getAttribute('stroke')).toBe('currentColor');
 
-    resolveInstall({ id: 'demo', version: '0.1.0', enabled: true, pending: [] });
+    resolveInstall({ id: 'demo', version: '0.1.0', enabled: true });
     await waitFor(() => {
       expect(screen.queryByTestId('central-module-install-dialog')).not.toBeInTheDocument();
     });
@@ -1743,19 +1592,6 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
       },
     ];
     let currentUiModules: typeof installedUiModules = [];
-    const moduleInspectRemote = vi.fn().mockResolvedValue({
-      id: 'ghcr.io/example/starter-pack',
-      version: '0.1.0',
-      protocol: '0.1.2',
-      reference: 'ghcr.io/example/starter-pack:protocol-0.1.2',
-      digest: 'sha256:1234',
-      config_digest: 'sha256:5678',
-      permissions: ['kernel/host/fs'],
-      total_layer_bytes: 2048,
-      missing_layer_bytes: 1024,
-      layer_count: 2,
-      missing_layer_count: 1,
-    });
     const moduleInstallUrl = vi.fn().mockImplementation(async () => {
       currentUiModules = installedUiModules;
       emitFrame?.({
@@ -1767,7 +1603,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
           ui_modules: installedUiModules,
         },
       });
-      return { id: 'ghcr.io/example/starter-pack', version: '0.1.0', enabled: true, pending: [] };
+      return { id: 'ghcr.io/example/starter-pack', version: '0.1.0', enabled: true };
     });
     const bridge = makeBridge({
       stateLoad: vi.fn().mockResolvedValue({ theme: 'system', locale: 'zh' }),
@@ -1780,7 +1616,6 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
         module_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
       }),
       uiModulesList: vi.fn().mockImplementation(async () => currentUiModules),
-      moduleInspectRemote,
       moduleInstallUrl,
       subscribeHostEvents: vi.fn().mockImplementation(async (cb) => {
         emitFrame = cb;
@@ -1807,14 +1642,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     await user.click(screen.getByTestId('module-install-url-btn'));
 
     await waitFor(() => {
-      expect(moduleInspectRemote).toHaveBeenCalledWith('ghcr.io/example/starter-pack');
-      expect(screen.getByRole('dialog')).toBeInTheDocument();
-    });
-
-    await user.click(screen.getByRole('button', { name: '审批并启用' }));
-
-    await waitFor(() => {
-      expect(moduleInstallUrl).toHaveBeenCalledWith('ghcr.io/example/starter-pack', ['kernel/host/fs']);
+      expect(moduleInstallUrl).toHaveBeenCalledWith('ghcr.io/example/starter-pack', []);
       expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
       expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
       expect(screen.getByTestId('central-enter-server-btn')).toBeEnabled();
@@ -1859,13 +1687,12 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     expect(classes).not.toContain('bg-primary/10');
   });
 
-  it('shows only explicit modules on Central detail and flattens deduplicated dependencies in Module detail', async () => {
+  it('lists all installed modules flatly on Central detail without a Module detail dependencies section', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const chatId = 'ghcr.io/sheason2019/ride-std/ride-std-chat';
     const peerId = 'ghcr.io/sheason2019/ride-std/ride-std-peer';
     const agentId = 'ghcr.io/sheason2019/ride-std/ride-std-agent';
-    const optionalPkg = 'ghcr.io/sheason2019/ride-std/ride-std-optional';
 
     const modules: ModuleView[] = [
       {
@@ -1874,10 +1701,8 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
         version: '0.1.2',
         enabled: true,
         explicit: true,
-        dependencies: [{ package: peerId, version: '0.1.0' }],
         defined_permissions: [],
         required_permissions: [],
-        pending_permissions: [],
         essential: false,
         order: 0,
         source: null,
@@ -1890,13 +1715,8 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
         version: '0.1.2',
         enabled: true,
         explicit: false,
-        dependencies: [
-          { package: agentId, version: '0.1.0' },
-          { package: optionalPkg, version: '0.1.0', optional: true },
-        ],
         defined_permissions: [],
         required_permissions: [],
-        pending_permissions: [],
         essential: false,
         order: 1,
         source: null,
@@ -1909,10 +1729,8 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
         version: '0.1.2',
         enabled: true,
         explicit: false,
-        dependencies: [],
         defined_permissions: [],
         required_permissions: [],
-        pending_permissions: [],
         essential: false,
         order: 2,
         source: null,
@@ -1943,13 +1761,12 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
       expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
     });
 
-    // Only explicitly installed modules appear on Central detail, without noisy hidden-dep counters
+    // All installed modules (explicit and auto-pulled upstream providers) appear flatly
     expect(screen.getByTestId(`central-module-row-${chatId}`)).toBeInTheDocument();
-    expect(screen.queryByTestId(`central-module-row-${peerId}`)).not.toBeInTheDocument();
-    expect(screen.queryByTestId(`central-module-row-${agentId}`)).not.toBeInTheDocument();
-    expect(screen.getByTestId('central-extensions-header')).not.toHaveTextContent('+2 deps');
+    expect(screen.getByTestId(`central-module-row-${peerId}`)).toBeInTheDocument();
+    expect(screen.getByTestId(`central-module-row-${agentId}`)).toBeInTheDocument();
 
-    // Drill into explicit root module's detail page
+    // Drill into a module's detail page
     await user.click(screen.getByTestId(`central-module-toggle-${chatId}`));
     await waitFor(() => {
       expect(screen.getByTestId('module-detail-view')).toBeInTheDocument();
@@ -1966,18 +1783,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     expect(chatHeader).toHaveTextContent(chatId);
     expect(chatMeta).toHaveTextContent('0.1.2');
     expect(actionsSection.contains(chatPrimaryBtn)).toBe(true);
-    expect(screen.getByTestId('module-detail-card')).not.toHaveTextContent('Explicit');
-
-    // Flat deduplicated dependency list renders direct, transitive, and missing optional nodes without drill-down
-    const depsTree = screen.getByTestId('module-deps-tree');
-    const peerItem = within(depsTree).getByTestId(`module-dep-item-${peerId}`);
-    const agentItem = within(depsTree).getByTestId(`module-dep-item-${agentId}`);
-    expect(peerItem).toHaveTextContent('0.1.2');
-    expect(peerItem).not.toHaveTextContent('0.1.0');
-    expect(agentItem).toHaveTextContent('0.1.2');
-    expect(agentItem.tagName).toBe('DIV');
-    const missingOpt = within(depsTree).getByTestId(`module-dep-missing-${optionalPkg}`);
-    expect(missingOpt).toHaveTextContent('Optional (not installed)');
+    expect(screen.queryByTestId('module-deps-tree')).not.toBeInTheDocument();
 
     // Stepping back returns directly to central detail cleanly
     await user.click(screen.getByTestId('module-detail-back-btn'));

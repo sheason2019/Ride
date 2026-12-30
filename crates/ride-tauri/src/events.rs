@@ -71,6 +71,7 @@ where
             stopped.clone(),
             |pending| serde_json::to_value(pending).unwrap_or(Value::Null),
         ),
+        spawn_permission_guide_forwarder(peer.clone(), frame_tx.clone(), stopped.clone()),
         spawn_watch_forwarder(
             peer.sync_state(),
             "module_sync",
@@ -164,6 +165,39 @@ fn spawn_ui_modules_forwarder(
         let dtos = gather_tauri_ui_modules(&peer, &synced).await;
         let payload = serde_json::to_value(&dtos).unwrap_or(Value::Null);
         let _ = tx.send(json!({ "type": "ui_modules", "data": payload }));
+    })
+}
+
+fn spawn_permission_guide_forwarder(
+    peer: KernelRuntime,
+    tx: mpsc::UnboundedSender<Value>,
+    mut stopped: watch::Receiver<bool>,
+) -> tauri::async_runtime::JoinHandle<()> {
+    let mut rx = peer.permission_channel().expect("peer").subscribe_guides();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            if *stopped.borrow() {
+                break;
+            }
+            tokio::select! {
+                _ = stopped.changed() => break,
+                msg = rx.recv() => {
+                    match msg {
+                        Ok(notice) => {
+                            let frame = json!({
+                                "type": "permission_guide",
+                                "data": notice,
+                            });
+                            if tx.send(frame).is_err() {
+                                break;
+                            }
+                        }
+                        Err(RecvError::Lagged(_)) => continue,
+                        Err(RecvError::Closed) => break,
+                    }
+                }
+            }
+        }
     })
 }
 

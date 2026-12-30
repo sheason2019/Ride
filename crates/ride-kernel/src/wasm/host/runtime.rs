@@ -408,7 +408,15 @@ impl WasmRuntime {
         self.base_linker
             .get_or_init(|| {
                 let mut linker = Linker::<HostState>::new(&self.engine);
-                wasmtime_wasi::p3::add_to_linker(&mut linker).map_err(|err| err.to_string())?;
+                wasmtime_wasi::p3::cli::add_to_linker(&mut linker)
+                    .map_err(|err| err.to_string())?;
+                wasmtime_wasi::p3::clocks::add_to_linker(&mut linker)
+                    .map_err(|err| err.to_string())?;
+                fs_gate::add_to_linker(&mut linker).map_err(|err| err.to_string())?;
+                wasmtime_wasi::p3::random::add_to_linker(&mut linker)
+                    .map_err(|err| err.to_string())?;
+                wasmtime_wasi::p3::sockets::add_to_linker(&mut linker)
+                    .map_err(|err| err.to_string())?;
                 wasmtime_wasi_http::p3::add_to_linker(&mut linker)
                     .map_err(|err| err.to_string())?;
                 bindings::RideModule::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)

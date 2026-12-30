@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::types::{LogLevel, MouseEvent as SdkMouseEvent, Size, UiEvent};
+use crate::types::{HostAction, LogLevel, MouseEvent as SdkMouseEvent, Size, UiEvent};
 use crossterm::event::{KeyCode, KeyEvent, MouseEvent};
 use ratatui::layout::Rect;
 
@@ -18,6 +18,87 @@ use super::router::{RouteSlot, Router, SlotState};
 
 const MAX_COMMAND_DEPTH: usize = 8;
 const MAX_MODAL_DEPTH: usize = 8;
+
+fn decode_uri_component(raw: &str) -> String {
+    let mut bytes = Vec::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(pos) = rest.find('%') {
+        bytes.extend_from_slice(&rest.as_bytes()[..pos]);
+        let after = &rest[pos + 1..];
+        if let Some(hex) = after.get(..2)
+            && let Ok(val) = u8::from_str_radix(hex, 16)
+        {
+            bytes.push(val);
+            rest = &after[2..];
+        } else {
+            bytes.push(b'%');
+            rest = after;
+        }
+    }
+    bytes.extend_from_slice(rest.as_bytes());
+    String::from_utf8(bytes).unwrap_or_else(|_| raw.to_string())
+}
+
+fn extract_query_param(query: &str, key: &str) -> Option<String> {
+    for pair in query.split('&') {
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
+        if k == key && !v.is_empty() {
+            return Some(decode_uri_component(v));
+        }
+    }
+    None
+}
+
+fn resolve_central_host_route(
+    caller_id: &str,
+    route_path: &str,
+    params_json: Option<&str>,
+) -> Option<HostAction> {
+    let trimmed = route_path.trim();
+    let (path, query) = match trimmed.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (trimmed, None),
+    };
+    let perm_from_params = || {
+        params_json
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .and_then(|v| {
+                v.get("permission")
+                    .and_then(|p| p.as_str())
+                    .map(str::to_string)
+            })
+    };
+    let permission = query
+        .and_then(|q| extract_query_param(q, "permission"))
+        .or_else(perm_from_params);
+    if matches!(
+        path,
+        "/central" | "/central/detail" | "/settings" | "/settings/modules"
+    ) {
+        return Some(HostAction::OpenManager);
+    }
+    if path == "/central/permissions" {
+        return Some(HostAction::OpenModuleDetail {
+            module_id: caller_id.to_string(),
+            permission,
+        });
+    }
+    if let Some(raw_id) = path.strip_prefix("/central/modules/") {
+        let decoded = decode_uri_component(raw_id);
+        let module_id = if decoded.is_empty() || decoded == "self" {
+            caller_id.to_string()
+        } else {
+            decoded
+        };
+        return Some(HostAction::OpenModuleDetail {
+            module_id,
+            permission,
+        });
+    }
+    None
+}
 
 impl Router {
     pub fn apply_commands<'a>(
@@ -38,7 +119,13 @@ impl Router {
                         route_path,
                         params_json,
                     } => {
-                        if let Some(route) = self.resolve_route(&caller_id, &route_path) {
+                        if let Some(action) = resolve_central_host_route(
+                            &caller_id,
+                            &route_path,
+                            params_json.as_deref(),
+                        ) {
+                            self.pending_host_actions.push(action);
+                        } else if let Some(route) = self.resolve_route(&caller_id, &route_path) {
                             self.navigate(registry, route.id, params_json, content_size)
                                 .await;
                         } else {
@@ -419,4 +506,25 @@ pub(super) async fn prepare_slot_layout(
         }
     }
     cmds
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_central_host_route_extracts_permission_after_valueless_query_param() {
+        let action = resolve_central_host_route(
+            "local/caller",
+            "/central/modules/local%2Fdemo?foo&permission=kernel%2Fhost%2Ffs",
+            None,
+        );
+        assert_eq!(
+            action,
+            Some(HostAction::OpenModuleDetail {
+                module_id: "local/demo".to_string(),
+                permission: Some("kernel/host/fs".to_string()),
+            })
+        );
+    }
 }

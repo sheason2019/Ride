@@ -151,7 +151,8 @@ async fn generation_only_bumps_on_success_and_caches_peer_manifest() {
         "failed install must not broadcast ModuleMessage::Changed"
     );
 
-    // 2. Install module requiring host/kernel:fs without approval -> pending (generation bumps to 2, Changed fires).
+    // 2. Install module declaring kernel/host/fs without pre-approval -> mounts immediately
+    //    in sandbox (generation bumps to 2, Changed fires, peer manifest + blob cache works).
     let archive_v1 = build_peer_module_tar(
         "local/hot-test",
         "0.2.0",
@@ -159,7 +160,7 @@ async fn generation_only_bumps_on_success_and_caches_peer_manifest() {
         "export function mount() { return () => {}; }",
     );
     let report = channel.install(archive_v1.clone(), &[]).await.unwrap();
-    assert!(!report.enabled);
+    assert!(report.enabled);
     assert_eq!(loader.generation(), 2);
     let notice: ModuleChangeNotice = tokio::time::timeout(Duration::from_secs(2), changes.recv())
         .await
@@ -168,37 +169,9 @@ async fn generation_only_bumps_on_success_and_caches_peer_manifest() {
     assert_eq!(notice.generation, 2);
     assert_eq!(notice.changed_modules, vec!["local/hot-test".to_string()]);
 
-    // 3. Failed enable (missing permission approval) must NOT bump generation or broadcast Changed.
-    let err = channel
-        .set_enabled("local/hot-test", true, &[])
-        .await
-        .expect_err("unapproved enable refused");
-    assert!(err.to_string().contains("nobody approved"), "{err}");
-    assert_eq!(loader.generation(), 2);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(120), changes.recv())
-            .await
-            .is_err(),
-        "failed enable must not broadcast ModuleMessage::Changed"
-    );
-
-    // 4. Approved enable -> generation bumps to 3, Changed fires, manifest + blob cache works.
-    let enabled = channel
-        .set_enabled("local/hot-test", true, &["kernel/host/fs".to_string()])
-        .await
-        .unwrap();
-    assert!(enabled.enabled);
-    assert_eq!(loader.generation(), 3);
-    let notice = tokio::time::timeout(Duration::from_secs(2), changes.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(notice.generation, 3);
-    assert_eq!(notice.changed_modules, vec!["local/hot-test".to_string()]);
-
     let manifest_a = channel.peer_manifest().await.unwrap();
     let manifest_b = channel.peer_manifest().await.unwrap();
-    assert_eq!(manifest_a.generation, 3);
+    assert_eq!(manifest_a.generation, 2);
     assert_eq!(manifest_a, manifest_b);
     let assets_sha = manifest_a.modules[0].assets_sha256.clone().unwrap();
     assert!(!assets_sha.is_empty());
@@ -207,18 +180,46 @@ async fn generation_only_bumps_on_success_and_caches_peer_manifest() {
         "assets blob is served via peer_blob for peer-side caching"
     );
 
-    // 5. Disable & remove each bump generation cleanly and broadcast Changed.
+    // 3. Failed enable (unknown module) must NOT bump generation or broadcast Changed.
+    let err = channel
+        .set_enabled("local/missing-mod", true, &[])
+        .await
+        .expect_err("unknown module enable refused");
+    assert!(!err.to_string().is_empty());
+    assert_eq!(loader.generation(), 2);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(120), changes.recv())
+            .await
+            .is_err(),
+        "failed enable must not broadcast ModuleMessage::Changed"
+    );
+
+    // 4. Disable, re-enable, and remove each bump generation cleanly and broadcast Changed.
     channel
         .set_enabled("local/hot-test", false, &[])
         .await
         .unwrap();
+    assert_eq!(loader.generation(), 3);
+    let notice = tokio::time::timeout(Duration::from_secs(2), changes.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(notice.generation, 3);
+    assert!(channel.peer_manifest().await.unwrap().modules.is_empty());
+
+    let enabled = channel
+        .set_enabled("local/hot-test", true, &[])
+        .await
+        .unwrap();
+    assert!(enabled.enabled);
     assert_eq!(loader.generation(), 4);
     let notice = tokio::time::timeout(Duration::from_secs(2), changes.recv())
         .await
         .unwrap()
         .unwrap();
     assert_eq!(notice.generation, 4);
-    assert!(channel.peer_manifest().await.unwrap().modules.is_empty());
+    assert_eq!(notice.changed_modules, vec!["local/hot-test".to_string()]);
+    assert_eq!(channel.peer_manifest().await.unwrap().generation, 4);
 
     channel.remove("local/hot-test", true).await.unwrap();
     assert_eq!(loader.generation(), 5);

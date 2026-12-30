@@ -234,10 +234,7 @@ fn print_candidates(snap: &CandidateCatalogSnapshot, category: Option<&str>, que
             println!("  {}", m.summary);
         }
         if !m.permissions.is_empty() {
-            println!(
-                "  permissions: {} (approval required)",
-                m.permissions.join(", ")
-            );
+            println!("  permissions: {}", m.permissions.join(", "));
         }
     }
 }
@@ -304,7 +301,6 @@ mod tests {
                     tags: Vec::new(),
                     permissions: Vec::new(),
                     provides_channels: Vec::new(),
-                    is_meta: false,
                 },
                 source_reference: "ghcr.io/org/catalog:protocol-0.1.2".into(),
                 source_name: "Catalog".into(),

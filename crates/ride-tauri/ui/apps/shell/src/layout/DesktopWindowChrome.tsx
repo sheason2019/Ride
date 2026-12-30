@@ -154,6 +154,18 @@ export function useDesktopWindowChrome() {
     };
   }, [isDesktopTauri]);
 
+  useEffect(() => {
+    if (typeof document === 'undefined') return undefined;
+    if (!isDesktopTauri) {
+      delete document.documentElement.dataset.fullscreen;
+      return undefined;
+    }
+    document.documentElement.dataset.fullscreen = windowState.fullscreen ? 'true' : 'false';
+    return () => {
+      delete document.documentElement.dataset.fullscreen;
+    };
+  }, [isDesktopTauri, windowState.fullscreen]);
+
   const windowChromeTopPx =
     isCustomChrome || (isMacOverlay && !windowState.fullscreen) ? DESKTOP_TITLEBAR_HEIGHT_PX : 0;
 

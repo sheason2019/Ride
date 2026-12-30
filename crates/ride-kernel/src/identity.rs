@@ -240,47 +240,6 @@ pub fn version_satisfies(installed_raw: &str, req_raw: &str) -> bool {
     })
 }
 
-/// Declarative dependency entry in `module.json` (`dependencies`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct PackageDependency {
-    pub package: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub version: Option<String>,
-    #[serde(default)]
-    pub optional: bool,
-}
-
-impl PackageDependency {
-    pub fn validate(&self) -> Result<(), String> {
-        CanonicalId::parse(&self.package)?;
-        if let Some(ver) = &self.version {
-            let trimmed = ver.trim();
-            if trimmed.is_empty() {
-                return Err(format!(
-                    "package dependency `{}` has an empty version constraint",
-                    self.package
-                ));
-            }
-            if trimmed != "*" {
-                semver::VersionReq::parse(trimmed).map_err(|err| {
-                    format!(
-                        "package dependency `{}` has invalid SemVer requirement `{ver}`: {err}",
-                        self.package
-                    )
-                })?;
-            }
-        }
-        Ok(())
-    }
-
-    pub fn matches_version(&self, installed_version: &str) -> bool {
-        match self.version.as_deref() {
-            None => true,
-            Some(req) => version_satisfies(installed_version, req),
-        }
-    }
-}
-
 fn validate_channel_segment(seg: &str) -> bool {
     !seg.is_empty()
         && seg != "."
@@ -555,29 +514,14 @@ mod tests {
     }
 
     #[test]
-    fn package_dependencies_and_cargo_semver_validate() {
-        let dep_req = PackageDependency {
-            package: "ghcr.io/sheason2019/ride-std-provider".into(),
-            version: Some("0.1.0".into()),
-            optional: false,
-        };
-        assert!(dep_req.validate().is_ok());
-        assert!(dep_req.matches_version("0.1.0"));
-        assert!(dep_req.matches_version("0.1.2-dev.4"));
-        assert!(dep_req.matches_version("0.1.9"));
-        assert!(!dep_req.matches_version("0.0.9"));
-        assert!(!dep_req.matches_version("0.1.0-dev.1"));
-        assert!(!dep_req.matches_version("0.2.0-dev.1"));
-        assert!(!dep_req.matches_version("0.2.0"));
-
-        let dep_pkg = PackageDependency {
-            package: "local/helper".into(),
-            version: None,
-            optional: true,
-        };
-        assert!(dep_pkg.validate().is_ok());
-        assert!(dep_pkg.matches_version("9.9.9"));
-
+    fn cargo_semver_requirements_validate() {
+        assert!(version_satisfies("0.1.0", "0.1.0"));
+        assert!(version_satisfies("0.1.2-dev.4", "0.1.0"));
+        assert!(version_satisfies("0.1.9", "0.1.0"));
+        assert!(!version_satisfies("0.0.9", "0.1.0"));
+        assert!(!version_satisfies("0.1.0-dev.1", "0.1.0"));
+        assert!(!version_satisfies("0.2.0-dev.1", "0.1.0"));
+        assert!(!version_satisfies("0.2.0", "0.1.0"));
         assert!(version_satisfies("1.5.0", "1.2.3"));
         assert!(version_satisfies("1.5.0-dev.1", "1.2.3"));
         assert!(!version_satisfies("2.0.0", "1.2.3"));
@@ -589,13 +533,6 @@ mod tests {
         assert!(version_satisfies("0.1.3-dev.1", "0.1.2-dev.4"));
         assert!(!version_satisfies("0.1.2-dev.4", "0.1.2"));
         assert!(!version_satisfies("0.1.2", "not-a-req"));
-
-        let bad_req = PackageDependency {
-            package: "local/helper".into(),
-            version: Some("not-semver".into()),
-            optional: false,
-        };
-        assert!(bad_req.validate().is_err());
     }
 
     #[test]

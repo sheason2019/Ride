@@ -814,7 +814,6 @@ describe('WinUI single-window titlebar tabs on desktop', () => {
         version: '0.1.2-rc.2',
         enabled: true,
         explicit: true,
-        pending_permissions: [],
         required_permissions: [],
         essential: false,
         order: 10,

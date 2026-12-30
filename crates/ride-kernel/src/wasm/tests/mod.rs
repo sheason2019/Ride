@@ -35,12 +35,7 @@ pub(crate) fn mount_stub_manifest(
         .unwrap()
 }
 
-pub(crate) fn mount_stub_with_channels(
-    orch: &Orchestrator,
-    id: &str,
-    ops: &[(&str, &str, &str)],
-    allow_grants: &[&str],
-) -> ModuleKey {
+pub(crate) fn stub_manifest(id: &str, ops: &[(&str, &str, &str)]) -> ModuleManifest {
     let mut channels = serde_json::Map::new();
     let mut operations = serde_json::Map::new();
     for (i, &(addr, action, mode)) in ops.iter().enumerate() {
@@ -62,9 +57,26 @@ pub(crate) fn mount_stub_with_channels(
         "operations": operations,
     }))
     .expect("valid test asyncapi");
-    let manifest = ModuleManifest::new(id)
+    ModuleManifest::new(id)
         .with_asyncapi(spec)
-        .expect("compiled test asyncapi");
+        .expect("compiled test asyncapi")
+}
+
+pub(crate) fn virtual_manifest(id: &str, virtual_channels: &[&str]) -> ModuleManifest {
+    let ops: Vec<(&str, &str, &str)> = virtual_channels
+        .iter()
+        .map(|&addr| (addr, "send", "virtual"))
+        .collect();
+    stub_manifest(id, &ops)
+}
+
+pub(crate) fn mount_stub_with_channels(
+    orch: &Orchestrator,
+    id: &str,
+    ops: &[(&str, &str, &str)],
+    allow_grants: &[&str],
+) -> ModuleKey {
+    let manifest = stub_manifest(id, ops);
     let mut grants = PermissionGrants::new();
     for &p in allow_grants {
         grants.insert(p.to_string(), PermissionDecision::Allow);

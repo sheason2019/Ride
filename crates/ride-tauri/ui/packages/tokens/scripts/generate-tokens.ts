@@ -333,24 +333,23 @@ const DARK_VARS: Array<[string, string]> = [
   ['--md-sys-color-outline-variant', 'rgb(255 255 255 / 0.12)'],
 ];
 
-// Native-vibrancy tier (macOS HudWindow / Windows Mica): lower alphas so the
-// OS-blurred wallpaper breathes through. This is the single source for the
-// values that used to live only in glass.css; getThemeTokenSnapshot parses
-// these blocks and ships them to L2 guests on the native-vibrancy tier.
+// Native-vibrancy tier (macOS HudWindow / Windows Acrylic, non-fullscreen):
+// balanced translucent tint so the OS frosted glass breathes through cleanly
+// while maintaining accessible text contrast on cards and surfaces.
 const VIBRANCY_LIGHT_VARS: Array<[string, string]> = [
-  ['--ride-vibrancy-canvas-tint', 'rgb(245 247 252 / 0.62)'],
-  ['--ride-caustic-vibrant-cobalt', 'rgb(37 99 235 / 0.045)'],
-  ['--ride-caustic-vibrant-amethyst', 'rgb(124 58 237 / 0.022)'],
-  ['--ride-caustic-vibrant-amber', 'rgb(217 119 6 / 0.03)'],
-  ['--glass-subtle-bg', 'rgb(250 252 255 / 0.42)'],
-  ['--glass-surface-bg', 'rgb(252 253 255 / 0.54)'],
+  ['--ride-vibrancy-canvas-tint', 'rgb(245 248 255 / 0.46)'],
+  ['--ride-caustic-vibrant-cobalt', 'rgb(37 99 235 / 0.055)'],
+  ['--ride-caustic-vibrant-amethyst', 'rgb(124 58 237 / 0.028)'],
+  ['--ride-caustic-vibrant-amber', 'rgb(217 119 6 / 0.032)'],
+  ['--glass-subtle-bg', 'rgb(250 252 255 / 0.44)'],
+  ['--glass-surface-bg', 'rgb(252 253 255 / 0.56)'],
   ['--glass-pane-canvas-bg', 'rgb(255 255 255 / 0.14)'],
   ['--glass-pane-cobalt-bg', 'rgb(196 218 255 / 0.72)'],
   ['--glass-pane-vellum-bg', 'rgb(252 253 255 / 0.56)'],
   ['--glass-control-hover-bg', 'rgb(15 23 42 / 0.105)'],
   ['--glass-control-active-bg', 'rgb(15 23 42 / 0.165)'],
-  ['--glass-pane-card-bg', 'rgb(250 251 255 / 0.62)'],
-  ['--glass-pane-card-hover-bg', 'rgb(255 255 255 / 0.78)'],
+  ['--glass-pane-card-bg', 'rgb(252 253 255 / 0.68)'],
+  ['--glass-pane-card-hover-bg', 'rgb(255 255 255 / 0.80)'],
   ['--glass-pane-card-active-bg', 'rgb(242 246 254 / 0.88)'],
   ['--glass-pane-card-shadow', '0 10px 32px -8px rgb(15 23 42 / 0.12), 0 2px 8px -2px rgb(15 23 42 / 0.06)'],
   ['--glass-pane-card-backdrop', 'blur(28px) saturate(165%)'],
@@ -358,33 +357,33 @@ const VIBRANCY_LIGHT_VARS: Array<[string, string]> = [
   ['--glass-pane-emerald-bg', 'rgb(220 248 232 / 0.56)'],
   ['--glass-pane-amethyst-bg', 'rgb(238 230 255 / 0.50)'],
   ['--glass-pane-rose-bg', 'rgb(254 226 232 / 0.58)'],
-  ['--glass-field-bg', 'rgb(255 255 255 / 0.54)'],
-  ['--glass-field-focus-bg', 'rgb(255 255 255 / 0.84)'],
+  ['--glass-field-bg', 'rgb(255 255 255 / 0.58)'],
+  ['--glass-field-focus-bg', 'rgb(255 255 255 / 0.86)'],
 ];
 
 const VIBRANCY_DARK_VARS: Array<[string, string]> = [
-  ['--ride-vibrancy-canvas-tint', 'rgb(10 14 24 / 0.68)'],
-  ['--ride-caustic-vibrant-cobalt', 'rgb(59 130 246 / 0.065)'],
-  ['--ride-caustic-vibrant-amethyst', 'rgb(139 92 246 / 0.035)'],
-  ['--ride-caustic-vibrant-amber', 'rgb(245 158 11 / 0.04)'],
+  ['--ride-vibrancy-canvas-tint', 'rgb(12 16 26 / 0.44)'],
+  ['--ride-caustic-vibrant-cobalt', 'rgb(59 130 246 / 0.075)'],
+  ['--ride-caustic-vibrant-amethyst', 'rgb(139 92 246 / 0.04)'],
+  ['--ride-caustic-vibrant-amber', 'rgb(245 158 11 / 0.045)'],
   ['--glass-subtle-bg', 'rgb(22 28 44 / 0.52)'],
-  ['--glass-surface-bg', 'rgb(22 28 44 / 0.60)'],
+  ['--glass-surface-bg', 'rgb(22 28 44 / 0.62)'],
   ['--glass-pane-canvas-bg', 'rgb(10 14 24 / 0.14)'],
   ['--glass-pane-cobalt-bg', 'rgb(34 66 126 / 0.68)'],
   ['--glass-pane-vellum-bg', 'rgb(18 23 36 / 0.58)'],
   ['--glass-control-hover-bg', 'rgb(255 255 255 / 0.135)'],
   ['--glass-control-active-bg', 'rgb(255 255 255 / 0.20)'],
-  ['--glass-pane-card-bg', 'rgb(22 28 45 / 0.68)'],
-  ['--glass-pane-card-hover-bg', 'rgb(34 44 70 / 0.80)'],
-  ['--glass-pane-card-active-bg', 'rgb(42 54 84 / 0.88)'],
+  ['--glass-pane-card-bg', 'rgb(22 28 45 / 0.72)'],
+  ['--glass-pane-card-hover-bg', 'rgb(34 44 70 / 0.82)'],
+  ['--glass-pane-card-active-bg', 'rgb(42 54 84 / 0.90)'],
   ['--glass-pane-card-shadow', '0 14px 38px -10px rgb(0 0 0 / 0.48), 0 2px 10px -2px rgb(0 0 0 / 0.28)'],
   ['--glass-pane-card-backdrop', 'blur(28px) saturate(160%)'],
   ['--glass-pane-amber-bg', 'rgb(72 44 12 / 0.60)'],
   ['--glass-pane-emerald-bg', 'rgb(14 54 38 / 0.60)'],
   ['--glass-pane-amethyst-bg', 'rgb(40 26 68 / 0.54)'],
   ['--glass-pane-rose-bg', 'rgb(78 20 34 / 0.62)'],
-  ['--glass-field-bg', 'rgb(255 255 255 / 0.07)'],
-  ['--glass-field-focus-bg', 'rgb(255 255 255 / 0.13)'],
+  ['--glass-field-bg', 'rgb(255 255 255 / 0.08)'],
+  ['--glass-field-focus-bg', 'rgb(255 255 255 / 0.14)'],
 ];
 
 // Mobile-alpha tier (Android/iOS WebView): no backdrop-filter at all —
@@ -482,18 +481,18 @@ ${formatVars(DARK_VARS, '    ')}
   }
 }
 
-:root[data-native-vibrancy="true"] {
+:root[data-native-vibrancy="true"]:not([data-fullscreen="true"]) {
 ${formatVars(VIBRANCY_LIGHT_VARS)}
 }
 
-:root[data-native-vibrancy="true"].dark,
-:root[data-native-vibrancy="true"][data-theme="dark"] {
+:root[data-native-vibrancy="true"]:not([data-fullscreen="true"]).dark,
+:root[data-native-vibrancy="true"]:not([data-fullscreen="true"])[data-theme="dark"] {
 ${formatVars(VIBRANCY_DARK_VARS)}
 }
 
 @media (prefers-color-scheme: dark) {
-  :root[data-native-vibrancy="true"][data-theme="system"],
-  :root[data-native-vibrancy="true"]:not([data-theme]) {
+  :root[data-native-vibrancy="true"]:not([data-fullscreen="true"])[data-theme="system"],
+  :root[data-native-vibrancy="true"]:not([data-fullscreen="true"]):not([data-theme]) {
 ${formatVars(VIBRANCY_DARK_VARS, '    ')}
   }
 }

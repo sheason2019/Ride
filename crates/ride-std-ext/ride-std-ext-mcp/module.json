@@ -140,7 +140,8 @@
           "$ref": "#/channels/kernelConfigChanged"
         },
         "x-mode": "publish",
-        "x-locality": "local"
+        "x-locality": "local",
+        "description": "Reconnect or reload MCP servers when shared MCP configuration changes"
       },
       "onConfigSchema": {
         "action": "receive",
@@ -148,7 +149,8 @@
           "$ref": "#/channels/chatConfigSchema"
         },
         "x-mode": "gather",
-        "x-locality": "any"
+        "x-locality": "any",
+        "description": "Expose MCP server configuration forms inside the Chat settings panel"
       },
       "serveConfigApplySelf": {
         "action": "receive",
@@ -165,6 +167,7 @@
         },
         "x-mode": "request",
         "x-locality": "central",
+        "description": "Deliver incoming MCP server notifications and sampling messages to agents",
         "messages": [
           {
             "$ref": "#/channels/agentSessionApi/messages/request"
@@ -188,6 +191,7 @@
         },
         "x-mode": "publish",
         "x-locality": "local",
+        "description": "Track agent lifecycle changes to manage scoped MCP server connections",
         "messages": [
           {
             "$ref": "#/channels/agentEventsBus/messages/event"
@@ -201,6 +205,7 @@
         },
         "x-mode": "gather",
         "x-locality": "local",
+        "description": "Advertise discovered external MCP server tools to agents",
         "messages": [
           {
             "$ref": "#/channels/agentExtToolCatalog/messages/request"
@@ -247,6 +252,7 @@
         },
         "x-mode": "gather",
         "x-locality": "local",
+        "description": "Inform the agent about connected MCP servers and available capabilities",
         "messages": [
           {
             "$ref": "#/channels/agentExtInstruction/messages/request"
@@ -269,7 +275,8 @@
           "$ref": "#/channels/peerExtDecorateRow"
         },
         "x-mode": "gather",
-        "x-locality": "local"
+        "x-locality": "local",
+        "description": "Format MCP tool invocations and results in conversation rows"
       },
       "notifyPeerChanged": {
         "action": "send",
@@ -278,6 +285,7 @@
         },
         "x-mode": "request",
         "x-locality": "local",
+        "description": "Notify the workspace UI when connected MCP servers or tools change",
         "x-optional": true
       }
     }

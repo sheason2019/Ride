@@ -664,17 +664,7 @@ impl KernelRuntime {
                 staged.push((entry, central_origin_url, rx));
             }
             for (idx, (entry, central_origin_url, rx)) in staged.into_iter().enumerate() {
-                let blocked_dep = if entry.manifest.is_meta_package() {
-                    entry
-                        .manifest
-                        .packages
-                        .iter()
-                        .filter(|d| !d.optional)
-                        .map(|d| d.package.as_str())
-                        .find(|id| failed_modules.contains_key(*id))
-                } else {
-                    find_failed_upstream_dep(entry, modules, &failed_modules)
-                };
+                let blocked_dep = find_failed_upstream_dep(entry, modules, &failed_modules);
                 if let Some(dep_id) = blocked_dep {
                     drop(rx);
                     let msg = format!(

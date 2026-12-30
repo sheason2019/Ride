@@ -315,11 +315,7 @@ pub async fn install_and_sync_routes(
             .modules_install(archive, &[])
             .await
             .expect("modules_install succeeds");
-        if !report.pending.is_empty() {
-            peer.modules_set_enabled(&report.id, true, &report.pending)
-                .await
-                .expect("approve test permissions");
-        }
+        assert!(report.enabled, "module mounts immediately: {report:?}");
     }
     wait_until(Duration::from_secs(30), || {
         host.sync_from_peer();

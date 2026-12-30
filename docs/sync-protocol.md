@@ -27,4 +27,4 @@
 3. **通道维度 ACL 与契约校验**：
    - 通道权限完全由该通道 Authority 侧在 `module.json` 的 `asyncapi` 中声明：`x-default-permissions: "allow" | "approve" | "reject"`（默认 `"reject"`）与 `x-allow-list: ["<canonical-module-id>", ...]`。
    - `x-mode` 与 `x-locality` 声明在 `operations.<op>` 上；payload JSON Schema 与二进制 `x-max-bytes` 在挂载时预编译并由内核强制校验。
-   - 宿主非消息队列能力统一暴露为内核虚拟通道（`kernel/host/fs`、`kernel/host/exec`、`kernel/host/env`、`kernel/clipboard/read`、`kernel/clipboard/write`）。
+   - 宿主非消息队列能力统一暴露为内核虚拟通道（`kernel/host/fs`、`kernel/host/exec`、`kernel/clipboard/read`、`kernel/clipboard/write`）。

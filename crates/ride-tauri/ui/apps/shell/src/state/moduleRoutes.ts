@@ -47,34 +47,38 @@ export function parseWorkspaceLocation(
 export function resolveAppRouteTarget(
   targetRoute: string,
 ):
-  | { kind: 'central'; openDetail?: boolean; moduleId?: string }
+  | { kind: 'central'; openDetail?: boolean; moduleId?: string; permission?: string }
   | { kind: 'module'; appPath: string }
   | null {
   const raw = targetRoute.trim();
-  if (!raw || raw === '/' || raw === '/central') {
+  const qIdx = raw.indexOf('?');
+  const pathPart = qIdx < 0 ? raw : raw.slice(0, qIdx);
+  const searchPart = qIdx < 0 ? '' : raw.slice(qIdx);
+  const permissionParam = searchPart
+    ? new URLSearchParams(searchPart.slice(1)).get('permission')?.trim() || undefined
+    : undefined;
+  if (!pathPart || pathPart === '/' || pathPart === '/central') {
     return { kind: 'central' };
   }
-  if (raw === '/central/detail' || raw === '/settings' || raw === '/settings/modules') {
+  if (pathPart === '/central/detail' || pathPart === '/settings' || pathPart === '/settings/modules') {
     return { kind: 'central', openDetail: true };
   }
-  if (raw === '/central/about' || raw === '/central/resources') {
+  if (pathPart === '/central/about' || pathPart === '/central/resources') {
     return { kind: 'central' };
   }
-  if (raw.startsWith('/central/modules/')) {
-    const rawModId = raw.slice('/central/modules/'.length);
+  if (pathPart.startsWith('/central/modules/')) {
+    const rawModId = pathPart.slice('/central/modules/'.length);
     if (rawModId) {
       return {
         kind: 'central',
         openDetail: true,
         moduleId: safeDecodeUriComponent(rawModId),
+        ...(permissionParam ? { permission: permissionParam } : {}),
       };
     }
     return { kind: 'central', openDetail: true };
   }
-  if (raw.startsWith('/m/')) {
-    const qIdx = raw.indexOf('?');
-    const pathPart = qIdx < 0 ? raw : raw.slice(0, qIdx);
-    const searchPart = qIdx < 0 ? '' : raw.slice(qIdx);
+  if (pathPart.startsWith('/m/')) {
     const parsed = parseWorkspaceLocation(pathPart, searchPart);
     if (parsed) {
       return {

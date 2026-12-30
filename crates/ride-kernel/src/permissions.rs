@@ -12,8 +12,10 @@ use serde::{Deserialize, Serialize};
 pub use crate::asyncapi::{DefaultPermission, OperationMode};
 pub use crate::foundation::{
     KERNEL_PERMISSIONS_CHANNEL as PERMISSIONS_CHANNEL,
+    KERNEL_PERMISSIONS_ENSURE_CHANNEL as PERMISSIONS_ENSURE_CHANNEL,
+    KERNEL_PERMISSIONS_GUIDE_CHANNEL as PERMISSIONS_GUIDE_CHANNEL,
     KERNEL_PERMISSIONS_PENDING_CHANNEL as PERMISSIONS_PENDING_CHANNEL, VIRTUAL_CLIPBOARD_READ,
-    VIRTUAL_CLIPBOARD_WRITE, VIRTUAL_HOST_ENV, VIRTUAL_HOST_EXEC, VIRTUAL_HOST_FS,
+    VIRTUAL_CLIPBOARD_WRITE, VIRTUAL_HOST_EXEC, VIRTUAL_HOST_FS,
 };
 use crate::identity::{channel_pattern_matches, pattern_specificity_key};
 
@@ -42,11 +44,6 @@ pub enum RuntimeApprovalDecision {
 
 /// Per-module persisted user grant overrides keyed by channel address/pattern.
 pub type PermissionGrants = BTreeMap<String, PermissionDecision>;
-
-/// Whether changing a grant for `channel` requires reinstantiating the module's WASI sandbox.
-pub fn requires_wasi_reinstantiate(channel: &str) -> bool {
-    matches!(channel, VIRTUAL_HOST_FS | VIRTUAL_HOST_ENV)
-}
 
 /// Returns whether persisted `grants` explicitly allow `channel`.
 pub fn grants_allow(grants: &PermissionGrants, channel: &str) -> bool {
@@ -107,8 +104,100 @@ pub struct PermissionGrantView {
     pub optional: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<PermissionDecision>,
+}
+
+/// Evaluation mode for `kernel/permissions/ensure`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnsureMode {
+    /// Pure non-blocking status check without prompting the user.
+    Check,
+    /// Check permission and trigger interactive runtime approval when promptable.
+    #[default]
+    Ensure,
+}
+
+/// Outcome returned by `kernel/permissions/ensure`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionEnsureStatus {
+    /// Permission is currently granted (either persistently or for this call).
+    Granted,
+    /// Permission can be requested interactively at runtime (`mode = check`).
+    Promptable,
+    /// User declined the runtime approval prompt once (or prompt timed out).
+    Denied,
+    /// User must enable this permission in Host module settings (WASI sandbox capability
+    /// or permanently denied / authority-rejected channel).
+    NeedsSettings,
+    /// Calling module did not declare this permission in its `module.json` AsyncAPI contract.
+    Undeclared,
+}
+
+/// Request payload for `kernel/permissions/ensure`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionEnsureRequest {
+    pub permission: String,
     #[serde(default)]
-    pub pending: bool,
+    pub mode: EnsureMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// When `true` and status resolves to `needs_settings`, emit a non-blocking
+    /// host settings guidance notice so shells can offer a one-click jump.
+    #[serde(default)]
+    pub guide: bool,
+}
+
+/// Response payload for `kernel/permissions/ensure`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionEnsureResponse {
+    pub granted: bool,
+    pub status: PermissionEnsureStatus,
+    pub permission: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<PermissionDecision>,
+    pub default_permission: DefaultPermission,
+    pub settings_route: String,
+}
+
+/// Non-blocking guidance broadcast when a module hits `needs_settings` with `guide: true`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionGuideNotice {
+    pub caller: String,
+    pub permission: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub settings_route: String,
+    pub created_at_ms: u64,
+}
+
+/// Builds the canonical host deep-link route to a module's permission settings page.
+pub fn module_permission_settings_route(module_id: &str, permission: Option<&str>) -> String {
+    let encoded_id = encode_uri_component(module_id);
+    match permission.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(perm) => format!(
+            "/central/modules/{encoded_id}?permission={}",
+            encode_uri_component(perm)
+        ),
+        None => format!("/central/modules/{encoded_id}"),
+    }
+}
+
+fn encode_uri_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(&mut out, "%{byte:02X}");
+        }
+    }
+    out
 }
 
 /// One live runtime approval prompt awaiting a user decision.

@@ -34,6 +34,14 @@ impl TuiAppHost {
         }));
     }
 
+    fn open_settings_for_first_permission(&mut self) {
+        let Some(req) = self.pending_permissions.first().cloned() else {
+            return;
+        };
+        self.resolve_first_permission(RuntimeApprovalDecision::DenyOnce);
+        self.open_module_detail_screen(&req.caller, Some(&req.permission));
+    }
+
     fn close_tab_and_fallback(&mut self, idx: usize) {
         if self.router.close_tab(idx) && self.router.tabs.is_empty() {
             self.open_central_screen();
@@ -53,19 +61,29 @@ impl TuiAppHost {
         // 1. Runtime PendingPermissionModal absorbs all mouse events.
         if !self.pending_permissions.is_empty() {
             if is_left_down {
-                let decision = match self.perm_hits.hit_test(col, row) {
-                    HostMouseHit::ModalDismiss => Some(RuntimeApprovalDecision::DenyOnce),
+                match self.perm_hits.hit_test(col, row) {
+                    HostMouseHit::ModalDismiss => {
+                        self.resolve_first_permission(RuntimeApprovalDecision::DenyOnce);
+                    }
                     HostMouseHit::Target(id) => match id.as_str() {
-                        "perm:allow-once" => Some(RuntimeApprovalDecision::AllowOnce),
-                        "perm:allow-always" => Some(RuntimeApprovalDecision::AllowAlways),
-                        "perm:deny-once" => Some(RuntimeApprovalDecision::DenyOnce),
-                        "perm:deny-always" => Some(RuntimeApprovalDecision::DenyAlways),
-                        _ => None,
+                        "perm:allow-once" => {
+                            self.resolve_first_permission(RuntimeApprovalDecision::AllowOnce);
+                        }
+                        "perm:allow-always" => {
+                            self.resolve_first_permission(RuntimeApprovalDecision::AllowAlways);
+                        }
+                        "perm:deny-once" => {
+                            self.resolve_first_permission(RuntimeApprovalDecision::DenyOnce);
+                        }
+                        "perm:deny-always" => {
+                            self.resolve_first_permission(RuntimeApprovalDecision::DenyAlways);
+                        }
+                        "perm:open-settings" => {
+                            self.open_settings_for_first_permission();
+                        }
+                        _ => {}
                     },
-                    _ => None,
-                };
-                if let Some(d) = decision {
-                    self.resolve_first_permission(d);
+                    _ => {}
                 }
             }
             return false;
@@ -277,24 +295,35 @@ impl TuiAppHost {
         }
         if !self.pending_permissions.is_empty() {
             use crossterm::event::KeyCode;
-            let decision = match key.code {
+            match key.code {
                 KeyCode::Char('1') | KeyCode::Char('y') | KeyCode::Char('Y') => {
-                    Some(RuntimeApprovalDecision::AllowOnce)
+                    self.resolve_first_permission(RuntimeApprovalDecision::AllowOnce);
                 }
                 KeyCode::Char('2') | KeyCode::Char('a') | KeyCode::Char('A') => {
-                    Some(RuntimeApprovalDecision::AllowAlways)
+                    self.resolve_first_permission(RuntimeApprovalDecision::AllowAlways);
                 }
                 KeyCode::Char('3') | KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
-                    Some(RuntimeApprovalDecision::DenyOnce)
+                    self.resolve_first_permission(RuntimeApprovalDecision::DenyOnce);
                 }
                 KeyCode::Char('4') | KeyCode::Char('d') | KeyCode::Char('D') => {
-                    Some(RuntimeApprovalDecision::DenyAlways)
+                    self.resolve_first_permission(RuntimeApprovalDecision::DenyAlways);
                 }
-                _ => None,
-            };
-            if let Some(decision) = decision {
-                self.resolve_first_permission(decision);
+                KeyCode::Char('5') | KeyCode::Char('s') | KeyCode::Char('S') => {
+                    self.open_settings_for_first_permission();
+                }
+                _ => {}
             }
+            return false;
+        }
+        if key
+            .modifiers
+            .contains(crossterm::event::KeyModifiers::CONTROL)
+            && matches!(key.code, crossterm::event::KeyCode::Char('p' | 'P'))
+            && let Some((guide, ts)) = self.last_permission_guide.clone()
+            && ts.elapsed() < std::time::Duration::from_secs(30)
+        {
+            self.last_permission_guide = None;
+            self.open_module_detail_screen(&guide.caller, Some(&guide.permission));
             return false;
         }
         if let Some(l0) = l0 {

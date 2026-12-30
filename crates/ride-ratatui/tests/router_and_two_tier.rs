@@ -143,13 +143,7 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_central() {
     // 4. Install real OCI-tarred TUI packages on central and sync -> default Page A mounts.
     for archive_bytes in build_module_tars(&wasm_bytes) {
         let report = peer.modules_install(archive_bytes, &[]).await.unwrap();
-        if !report.pending.is_empty() {
-            peer.modules_set_enabled(&report.id, true, &report.pending)
-                .await
-                .unwrap();
-        } else {
-            assert!(report.enabled, "module should be enabled: {report:?}");
-        }
+        assert!(report.enabled, "module should be enabled: {report:?}");
     }
     peer.sync_modules().await.unwrap();
 
@@ -223,10 +217,41 @@ async fn pure_router_keep_alive_modal_palette_topic_sync_and_split_layout() {
     host.enter_workspace();
 
     // 1. Default route /page-a: increment counter and publish topic update.
+    // `kernel/state/write/shared.status` defaults to runtime `approve`, so the
+    // first write opens the live runtime approval modal; pressing `2` grants it
+    // permanently and unblocks the write.
     let (s0, _) = render_frame_text(&mut host, 100, 24).await;
     assert!(s0.contains("ROUTE=/page-a"));
     host.handle_input(HostInput::Key(char_key('t')), area).await;
-    let (s1, _) = render_frame_text(&mut host, 100, 24).await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut modal_view = String::new();
+    while std::time::Instant::now() < deadline {
+        let (frame, _) = render_wide_text(&mut host, 100, 24).await;
+        modal_view = frame;
+        if modal_view.contains("权限审批")
+            && modal_view.contains("kernel/state/write/shared.status")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        modal_view.contains("权限审批")
+            && modal_view.contains("kernel/state/write/shared.status")
+            && modal_view.contains("[5] 权限设置"),
+        "expected runtime approval modal with settings shortcut:\n{modal_view}"
+    );
+    host.handle_input(HostInput::Key(char_key('2')), area).await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut s1 = String::new();
+    while std::time::Instant::now() < deadline {
+        let (frame, _) = render_frame_text(&mut host, 100, 24).await;
+        s1 = frame;
+        if s1.contains("count=1") && s1.contains("topic=\"v1\"") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert!(
         s1.contains("count=1") && s1.contains("topic=\"v1\""),
         "s1:\n{s1}"
@@ -341,6 +366,13 @@ async fn hide_chrome_modal_esc_priority_clipboard_image_and_host_actions() {
         },
     );
     install_and_sync_routes(&peer, &mut host, vec![archive]).await;
+    peer.set_permission_grant(
+        "local/chrome-mod",
+        "kernel/clipboard/read",
+        ride_kernel::PermissionDecision::Allow,
+    )
+    .await
+    .unwrap();
     host.enter_workspace();
 
     // 1. Even with hide_chrome: true, row 0 ALWAYS preserves the host tab strip; guest starts on row 1.
@@ -436,12 +468,7 @@ async fn wait_background_enables_workspace_entry_from_detail_view() {
     let installer = tokio::spawn(async move {
         for archive_bytes in archives {
             let report = peer_bg.modules_install(archive_bytes, &[]).await.unwrap();
-            if !report.pending.is_empty() {
-                peer_bg
-                    .modules_set_enabled(&report.id, true, &report.pending)
-                    .await
-                    .unwrap();
-            }
+            assert!(report.enabled, "module should be enabled: {report:?}");
         }
         peer_bg.sync_modules().await.unwrap();
     });

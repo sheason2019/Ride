@@ -18,10 +18,6 @@ use super::TuiAppHost;
 pub(crate) enum CentralJobResult {
     ModulesListed(Result<Vec<ModuleView>, String>),
     ResourceStatsLoaded(ride_kernel::ClusterResourceSnapshot),
-    RemoteInspected {
-        spec: String,
-        preview: ride_kernel::module::RemoteModulePreview,
-    },
     ModuleReport(Result<ModuleReport, String>),
     ModuleRemoved(Result<String, String>),
     CentralProbed {
@@ -189,12 +185,6 @@ impl TuiAppHost {
                 self.jobs
                     .push(Box::pin(install_module_job(peer, spec.trim().to_string())));
             }
-            CentralAction::InstallApproved { spec, approve } => {
-                self.jobs.push(Box::pin(async move {
-                    let res = peer.modules_install_url(&spec, &approve).await;
-                    CentralJobResult::ModuleReport(res.map_err(|e| e.to_string()))
-                }));
-            }
             CentralAction::Enable { module, approve } => {
                 self.jobs.push(Box::pin(async move {
                     let res = peer.modules_set_enabled(&module, true, &approve).await;
@@ -211,12 +201,6 @@ impl TuiAppHost {
                 self.jobs.push(Box::pin(upgrade_single_module_job(
                     peer, module, source_ref,
                 )));
-            }
-            CentralAction::Rollback(module) => {
-                self.jobs.push(Box::pin(async move {
-                    let res = peer.modules_rollback(&module).await;
-                    CentralJobResult::ModuleReport(res.map_err(|e| e.to_string()))
-                }));
             }
             CentralAction::Remove { module, purge } => {
                 self.jobs.push(Box::pin(async move {
@@ -257,9 +241,6 @@ impl TuiAppHost {
                 if snapshot.central_url == self.peer.url() {
                     self.central_screen.set_resource_stats(snapshot);
                 }
-            }
-            CentralJobResult::RemoteInspected { spec, preview } => {
-                self.central_screen.apply_remote_preview(spec, preview);
             }
             CentralJobResult::ModuleReport(Ok(report)) => {
                 self.central_screen.apply_report(report);
@@ -350,8 +331,11 @@ impl TuiAppHost {
         self.modules_rx = new_peer.modules();
         self.routes_rx = new_registry.watch();
         self.module_views_rx = new_peer.module_channel().expect("peer").watch();
-        self.pending_permissions_rx = new_peer.permission_channel().expect("peer").watch_pending();
+        let perm_ch = new_peer.permission_channel().expect("peer");
+        self.pending_permissions_rx = perm_ch.watch_pending();
         self.pending_permissions = self.pending_permissions_rx.borrow().clone();
+        self.permission_guides_rx = perm_ch.subscribe_guides();
+        self.last_permission_guide = None;
         self.modules_updated_rx = new_peer.modules_updated();
         self.surface_retained_sync_warning(new_peer.last_sync_warning());
         self.stats_refresh_in_flight = false;
@@ -385,20 +369,8 @@ pub(crate) async fn install_module_job(peer: KernelRuntime, spec: String) -> Cen
         return CentralJobResult::ModuleReport(res.map_err(|e| e.to_string()));
     }
     if ride_kernel::module::is_oci_spec(&spec) {
-        let inspected = match peer.module_channel() {
-            Ok(ch) => ch.inspect_remote(&spec).await,
-            Err(err) => Err(err),
-        };
-        return match inspected {
-            Ok(preview) if !preview.permissions.is_empty() => {
-                CentralJobResult::RemoteInspected { spec, preview }
-            }
-            Ok(_) => {
-                let res = peer.modules_install_url(&spec, &[]).await;
-                CentralJobResult::ModuleReport(res.map_err(|e| e.to_string()))
-            }
-            Err(err) => CentralJobResult::ModuleReport(Err(err.to_string())),
-        };
+        let res = peer.modules_install_url(&spec, &[]).await;
+        return CentralJobResult::ModuleReport(res.map_err(|e| e.to_string()));
     }
     CentralJobResult::ModuleReport(Err(format!("找不到本地 OCI 文件或有效 OCI 引用：{spec}")))
 }
@@ -695,7 +667,6 @@ mod tests {
                     tags: Vec::new(),
                     permissions: Vec::new(),
                     provides_channels: Vec::new(),
-                    is_meta: false,
                 },
                 source_reference: "ghcr.io/org/catalog".into(),
                 source_name: "catalog".into(),

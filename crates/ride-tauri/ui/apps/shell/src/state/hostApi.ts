@@ -25,6 +25,8 @@ import type {
   HostEventFrame,
   PendingApprovalRequest,
   PermissionDecision,
+  PermissionEnsureMode,
+  PermissionEnsureResponse,
   RemoteModulePreview,
   RuntimeApprovalDecision,
   SharedStateMap,
@@ -193,8 +195,6 @@ export const hostApi = {
     invoke<CandidateCatalogSnapshot>('candidate_refresh', { reference: reference ?? null }),
   candidateUpgrade: (refresh = true) =>
     invoke<BatchInstallReport>('candidate_upgrade', { refresh }),
-  moduleRollback: (id: string) =>
-    invoke<ModuleReport>('module_rollback', { id }),
   moduleSetEnabled: (id: string, enabled: boolean, approve: string[] = []) =>
     invoke<ModuleReport>('module_set_enabled', { id, enabled, approve }),
   moduleRemove: (id: string, purge = false) =>
@@ -250,6 +250,18 @@ export const hostApi = {
     invoke<boolean>('permission_resolve', { requestId, decision }),
   permissionSetGrant: (packageId: string, permission: string, decision: PermissionDecision) =>
     invoke<ModuleReport>('permission_set_grant', { packageId, permission, decision }),
+  permissionEnsure: (
+    packageId: string,
+    permission: string,
+    opts?: { mode?: PermissionEnsureMode; detail?: string; guide?: boolean },
+  ) =>
+    invoke<PermissionEnsureResponse>('permission_ensure', {
+      packageId,
+      permission,
+      mode: opts?.mode ?? null,
+      detail: opts?.detail ?? null,
+      guide: opts?.guide ?? false,
+    }),
 
   subscribeHostEvents: async <Frame = HostEventFrame>(onFrame: (frame: Frame) => void) => {
     const channel = new Channel<Frame>();

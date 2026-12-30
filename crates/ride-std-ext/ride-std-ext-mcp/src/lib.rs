@@ -85,10 +85,6 @@ impl exports::ride::kernel::module_guest::Guest for McpComponent {
                 inbox::deliver_inbound(&server, &subscribers, tips.as_deref(), params).await;
             });
         })));
-        match config::load().await {
-            Ok(servers) => supervisor::reconcile(servers),
-            Err(err) => eprintln!("mcp: init config load failed: {err}"),
-        }
         for (ch, mut sub) in subs {
             spawn_local(async move {
                 while let Some(d) = sub.next().await {
@@ -122,6 +118,37 @@ impl exports::ride::kernel::module_guest::Guest for McpComponent {
             });
         }
         ctx.ready();
+        // Load persisted MCP servers asynchronously after `ctx.ready()` ONLY when
+        // `kernel/config/mcp` is already granted, avoiding unsolicited startup prompts.
+        spawn_local(async move {
+            let check_payload = serde_json::to_vec(&json!({
+                "permission": crate::contract::channels::KERNEL_CONFIG_MCP,
+                "mode": "check",
+            }))
+            .unwrap_or_default();
+            let granted = bus::request(
+                "kernel/permissions/ensure".to_string(),
+                check_payload,
+                bus::RequestOptions {
+                    node: bus::RequestNode::Local,
+                    allow_draining: false,
+                    target: None,
+                    timeout_ms: Some(3_000),
+                    trace_id: None,
+                },
+            )
+            .await
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+            .and_then(|v| v.get("granted").and_then(Value::as_bool))
+            .unwrap_or(false);
+            if granted {
+                match config::load().await {
+                    Ok(servers) => supervisor::reconcile(servers),
+                    Err(err) => eprintln!("mcp: init config load failed: {err}"),
+                }
+            }
+        });
         ctx.wait_teardown().await;
         supervisor::set_inbound_handler(None);
         supervisor::stop_all();

@@ -30,7 +30,7 @@ use futures::future::BoxFuture;
 use ride_kernel::module::{ModuleLoader, ModuleReport};
 use ride_kernel::wasm::{Bus, BusModule, Delivery, ModuleKey, RequestOptions};
 use ride_kernel::{
-    ModuleManifest, NodeRole, Orchestrator, PermissionDecision, RidePaths, VIRTUAL_HOST_ENV,
+    ModuleManifest, NodeRole, Orchestrator, PermissionDecision, RidePaths, VIRTUAL_CLIPBOARD_READ,
     VIRTUAL_HOST_EXEC, VIRTUAL_HOST_FS, WasmRuntime, storage_key,
 };
 
@@ -304,7 +304,7 @@ async fn hello(bus: &Bus) -> Result<Vec<u8>, String> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn installing_without_approval_leaves_it_on_disk_and_unmounted() {
+async fn installing_without_approval_mounts_immediately_in_sandbox() {
     let harness = Harness::new();
     let archive = module_tar("0.1.0", &[VIRTUAL_HOST_FS]);
     let report = harness
@@ -313,12 +313,11 @@ async fn installing_without_approval_leaves_it_on_disk_and_unmounted() {
         .expect("install succeeds");
 
     assert!(report.installed);
-    assert!(!report.enabled, "an unapproved module is not mounted");
-    assert_eq!(report.pending, vec![VIRTUAL_HOST_FS.to_string()]);
-    // Nothing on the table: the channel has no listener.
-    let err = hello(&harness.bus).await.expect_err("nothing listens yet");
-    assert!(err.contains("no listener subscribes to channel"), "{err}");
-    // But the artifact is there, and the record says why it is not running.
+    assert!(report.enabled, "module runs immediately inside its sandbox");
+    let reply = hello(&harness.bus)
+        .await
+        .expect("sandboxed module answers its own channel");
+    assert_eq!(json_field(&reply, "who"), "unknown");
     assert!(
         harness
             .module_dir(HELLO_ID)
@@ -326,7 +325,10 @@ async fn installing_without_approval_leaves_it_on_disk_and_unmounted() {
             .is_file()
     );
     let state = harness.state(HELLO_ID);
-    assert!(state.permission_grants.is_empty());
+    assert!(
+        state.permission_grants.is_empty(),
+        "unapproved high-risk permissions remain ungranted until enabled in settings"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -339,7 +341,6 @@ async fn installing_with_approval_mounts_and_answers_its_channel() {
         .expect("install succeeds");
 
     assert!(report.enabled, "an approved module mounts");
-    assert!(report.pending.is_empty());
     let reply = hello(&harness.bus)
         .await
         .expect("the module answers `hello`");
@@ -508,28 +509,28 @@ async fn installing_the_same_name_again_upgrades_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_upgrade_keeps_approved_permissions_and_asks_only_about_new_ones() {
+async fn an_upgrade_keeps_approved_permissions_and_leaves_new_ones_ungranted() {
     let harness = Harness::new();
     harness
         .install(
-            &module_tar("0.1.0", &[VIRTUAL_HOST_ENV]),
-            &[VIRTUAL_HOST_ENV],
+            &module_tar("0.1.0", &[VIRTUAL_CLIPBOARD_READ]),
+            &[VIRTUAL_CLIPBOARD_READ],
         )
         .await
         .expect("install with approval");
-    // The new version adds a permission nobody approved: it must not run.
+    // The new version adds an unapproved permission: module stays running in sandbox,
+    // keeping existing grants while leaving the new permission ungranted.
     let report = harness
         .install(
-            &module_tar("0.2.0", &[VIRTUAL_HOST_ENV, VIRTUAL_HOST_EXEC]),
+            &module_tar("0.2.0", &[VIRTUAL_CLIPBOARD_READ, VIRTUAL_HOST_EXEC]),
             &[],
         )
         .await
         .expect("upgrade succeeds");
-    assert!(!report.enabled);
-    assert_eq!(report.pending, vec![VIRTUAL_HOST_EXEC.to_string()]);
+    assert!(report.enabled);
     let state = harness.state(HELLO_ID);
     assert_eq!(
-        state.permission_grants.get(VIRTUAL_HOST_ENV),
+        state.permission_grants.get(VIRTUAL_CLIPBOARD_READ),
         Some(&PermissionDecision::Allow),
         "old approval is kept"
     );
@@ -715,20 +716,27 @@ async fn any_module_may_be_switched_off_and_removed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn enabling_a_module_whose_permissions_were_never_approved_is_refused() {
+async fn enabling_a_module_without_preapproval_runs_it_in_sandbox() {
     let harness = Harness::new();
     harness
         .install(&module_tar("0.1.0", &[VIRTUAL_HOST_FS]), &[])
         .await
         .expect("install succeeds without approval");
-    let err = harness
+    harness
+        .loader
+        .set_enabled(&harness.bus, HELLO_ID, false, &[])
+        .await
+        .expect("disable succeeds");
+    let report = harness
         .loader
         .set_enabled(&harness.bus, HELLO_ID, true, &[])
         .await
-        .expect_err("enable is refused");
-    assert!(err.contains("nobody approved"), "{err}");
-    assert!(err.contains("kernel/host/fs"), "{err}");
-    hello(&harness.bus).await.expect_err("still not mounted");
+        .expect("re-enable succeeds without pre-approving host_fs");
+    assert!(report.enabled);
+    hello(&harness.bus)
+        .await
+        .expect("mounted in sandbox without host_fs grant");
+    assert!(harness.state(HELLO_ID).permission_grants.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -773,34 +781,26 @@ fn reboot(home: &std::path::Path) -> (Orchestrator, Arc<ModuleLoader>) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_restart_does_not_mount_a_module_nobody_approved() {
+async fn a_restart_mounts_unapproved_module_in_sandbox_without_granting_permissions() {
     let harness = Harness::new();
     harness
         .install(&module_tar("0.1.0", &[VIRTUAL_HOST_FS]), &[])
         .await
         .expect("install succeeds without approval");
-    // Even if `disabled` is false, a restart must not run a module
-    // whose install-approval permissions were never approved.
-    let mut state = harness.state(HELLO_ID);
-    state.disabled = false;
-    state
-        .save(&harness.module_dir(HELLO_ID).join("state.json"))
-        .expect("a hand edit writes");
 
     let (orchestrator, loader) = reboot(harness.home.path());
     loader
         .mount_installed(&orchestrator)
-        .expect("skipping an unapproved module is not a failure");
+        .expect("sandboxed module mounts on restart");
     assert!(
-        !orchestrator.bus().is_mounted(HELLO_ID),
-        "an unapproved module stays off across a restart"
+        orchestrator.bus().is_mounted(HELLO_ID),
+        "module runs in sandbox across a restart"
     );
-    // And it is still listed, so the user can see it and approve it.
     let listed = loader.list().expect("listing reads");
     assert_eq!(listed.len(), 1);
     assert!(
         listed[0].permission_grants.is_empty(),
-        "nothing was approved: {listed:?}"
+        "nothing was implicitly approved: {listed:?}"
     );
 }
 

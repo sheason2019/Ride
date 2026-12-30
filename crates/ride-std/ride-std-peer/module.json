@@ -194,18 +194,22 @@
       },
       "peerExtDecorateRow": {
         "address": "peer/ext/decorate-row",
+        "description": "Decorate rendered conversation rows with extension badges and metadata",
         "x-default-permissions": "allow"
       },
       "peerExtDecorateAgents": {
         "address": "peer/ext/decorate-agents",
+        "description": "Decorate agent list items with extension status and metadata",
         "x-default-permissions": "allow"
       },
       "peerExtPanels": {
         "address": "peer/ext/panels",
+        "description": "Gather side-panel widgets contributed by extensions",
         "x-default-permissions": "allow"
       },
       "peerExtPanelAction": {
         "address": "peer/ext/panel-action",
+        "description": "Handle interactive actions triggered from extension side panels",
         "x-default-permissions": "approve",
         "x-allow-list": [
           "ghcr.io/sheason2019/ride-std-ext-subagents"
@@ -213,6 +217,7 @@
       },
       "peerExtChrome": {
         "address": "peer/ext/chrome",
+        "description": "Gather top-bar or status-line chrome segments from extensions",
         "x-default-permissions": "approve",
         "x-allow-list": [
           "ghcr.io/sheason2019/ride-std-ext-dispatch",
@@ -221,10 +226,12 @@
       },
       "peerExtCommands": {
         "address": "peer/ext/commands",
+        "description": "Gather slash commands registered by extensions",
         "x-default-permissions": "allow"
       },
       "peerExtCommandRun": {
         "address": "peer/ext/command-run",
+        "description": "Execute a slash command owned by an extension",
         "x-default-permissions": "allow"
       }
     },
@@ -235,7 +242,8 @@
           "$ref": "#/channels/kernelLinkUp"
         },
         "x-mode": "publish",
-        "x-locality": "local"
+        "x-locality": "local",
+        "description": "Resynchronize agent list and active conversation streams when reconnecting to Central"
       },
       "callAgentApi": {
         "action": "send",
@@ -244,6 +252,7 @@
         },
         "x-mode": "request",
         "x-locality": "central",
+        "description": "Create, select, send messages to, and manage agents on Central",
         "messages": [
           {
             "$ref": "#/channels/agentSessionApi/messages/request"
@@ -267,6 +276,7 @@
         },
         "x-mode": "publish",
         "x-locality": "any",
+        "description": "Keep the local agent sidebar synchronized with live Central updates",
         "messages": [
           {
             "$ref": "#/channels/agentAgentsLive/messages/event"
@@ -280,6 +290,7 @@
         },
         "x-mode": "request",
         "x-locality": "central",
+        "description": "Upload user-attached images and files to Central before sending a prompt",
         "messages": [
           {
             "$ref": "#/channels/agentMediaWrite/messages/request"
@@ -293,6 +304,7 @@
         },
         "x-mode": "request",
         "x-locality": "central",
+        "description": "Fetch conversation media attachments from Central into the local peer cache",
         "reply": {
           "channel": {
             "$ref": "#/channels/agentMediaRead"
@@ -310,7 +322,8 @@
           "$ref": "#/channels/agentEventsCatchup"
         },
         "x-mode": "request",
-        "x-locality": "central"
+        "x-locality": "central",
+        "description": "Fetch missed conversation snapshots and deltas when opening or reconnecting to a session"
       },
       "pageAgentEvents": {
         "action": "send",
@@ -318,7 +331,8 @@
           "$ref": "#/channels/agentEventsPage"
         },
         "x-mode": "request",
-        "x-locality": "central"
+        "x-locality": "central",
+        "description": "Load older conversation history pages as the user scrolls up"
       },
       "onAgentEventsLive": {
         "action": "receive",
@@ -327,6 +341,7 @@
         },
         "x-mode": "publish",
         "x-locality": "any",
+        "description": "Stream real-time assistant responses and tool progress for the active conversation",
         "messages": [
           {
             "$ref": "#/channels/agentEventsLive/messages/event"
@@ -363,6 +378,7 @@
         },
         "x-mode": "request",
         "x-locality": "central",
+        "description": "Display selectable LLM models and reasoning effort options in the session view",
         "reply": {
           "channel": {
             "$ref": "#/channels/providerCatalogRead"
@@ -381,6 +397,7 @@
         },
         "x-mode": "request",
         "x-locality": "central",
+        "description": "Trigger a provider catalog refresh from the peer session UI",
         "reply": {
           "channel": {
             "$ref": "#/channels/providerCatalogReload"
@@ -399,6 +416,7 @@
         },
         "x-mode": "publish",
         "x-locality": "any",
+        "description": "Update the model picker automatically when provider configurations change",
         "messages": [
           {
             "$ref": "#/channels/providerModelsLive/messages/event"

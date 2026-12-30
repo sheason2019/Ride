@@ -21,11 +21,12 @@ fn shown(path: &Path) -> PathBuf {
     ))
 }
 
-/// Scans rule files and skills for `cwd` (or this machine's cwd when `None`).
+/// Scans rule files and skills for `cwd` (or this machine's Ride home dir when `None`).
 pub(crate) fn scan_host(cwd: Option<&Path>) -> Result<Host, String> {
+    let info = crate::ride::kernel::sys::info();
     let asked = cwd
         .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from(crate::ride::kernel::sys::env().cwd));
+        .unwrap_or_else(|| PathBuf::from(&info.home_dir));
     let root = PathBuf::from(crate::ride::kernel::sys::host_fs_path(
         &asked.to_string_lossy(),
     ));
@@ -35,13 +36,8 @@ pub(crate) fn scan_host(cwd: Option<&Path>) -> Result<Host, String> {
             shown(&root).display()
         ));
     }
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(|home| {
-            PathBuf::from(crate::ride::kernel::sys::host_fs_path(
-                &home.to_string_lossy(),
-            ))
-        });
+    let home = (!info.user_home.trim().is_empty())
+        .then(|| PathBuf::from(crate::ride::kernel::sys::host_fs_path(&info.user_home)));
     let rules = instructions_rules::rule_files(&root, home.as_deref())
         .into_iter()
         .map(|read| Read {

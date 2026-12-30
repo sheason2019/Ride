@@ -18,6 +18,7 @@ use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 mod actor;
 mod bus_host;
+mod fs_gate;
 pub(crate) mod process_stats;
 pub(crate) mod resource_log;
 mod runtime;
@@ -172,6 +173,9 @@ pub struct HostState {
     channels: Arc<ActorChannels>,
     ext_state: HashMap<TypeId, Box<dyn Any + Send>>,
     pub(super) active_traces: HashMap<u64, Vec<ModuleKey>>,
+    pub(super) host_fds: std::collections::HashSet<u32>,
+    pub(super) once_allowed_fds: std::collections::HashSet<u32>,
+    pub(super) once_fs_traces: std::collections::HashSet<u64>,
     pub(super) telemetry: Arc<ModuleTelemetry>,
     limits: TrackedResourceLimiter,
     table: ResourceTable,
@@ -345,7 +349,9 @@ impl HostState {
             NodeRole::Central => wasmtime::StoreLimits::default(),
         };
         let limits = TrackedResourceLimiter::new(store_limits, Arc::clone(&telemetry));
-        let mut builder = build_wasi_ctx(&module_ctx);
+        let declares_host_fs =
+            module_manifest.declares_external_channel(crate::foundation::VIRTUAL_HOST_FS);
+        let mut builder = build_wasi_ctx(&module_ctx, declares_host_fs);
         Self {
             bus,
             wasi: builder.build(),
@@ -357,6 +363,9 @@ impl HostState {
             channels,
             ext_state: HashMap::new(),
             active_traces: HashMap::new(),
+            host_fds: std::collections::HashSet::new(),
+            once_allowed_fds: std::collections::HashSet::new(),
+            once_fs_traces: std::collections::HashSet::new(),
             telemetry,
             limits,
             table: ResourceTable::new(),
@@ -364,19 +373,12 @@ impl HostState {
     }
 }
 
-fn build_wasi_ctx(module_ctx: &ModuleContext) -> WasiCtxBuilder {
+fn build_wasi_ctx(module_ctx: &ModuleContext, declares_host_fs: bool) -> WasiCtxBuilder {
     let mut builder = WasiCtxBuilder::new();
     builder
         .allow_blocking_current_thread(true)
         .stdout(std::io::stderr())
         .inherit_stderr();
-    if module_ctx.allows(crate::foundation::VIRTUAL_HOST_ENV) {
-        for (k, v) in std::env::vars() {
-            if k != "PWD" {
-                builder.env(&k, &v);
-            }
-        }
-    }
     if let Err(err) = std::fs::create_dir_all(&module_ctx.sandbox_dir) {
         eprintln!(
             "warning: cannot create sandbox dir `{}`: {err}",
@@ -404,7 +406,7 @@ fn build_wasi_ctx(module_ctx: &ModuleContext) -> WasiCtxBuilder {
             builder.env("RIDE_ASSETS_DIR", "/assets");
         }
     }
-    if module_ctx.allows(crate::foundation::VIRTUAL_HOST_FS) {
+    if declares_host_fs {
         let ride_root = sys_env::canonical_dir(module_ctx.paths.root());
         let plan = mount_host_preopen(&mut builder, &ride_root);
         builder.env("RIDE_HOME", sys_env::guest_ride_home(&plan, &ride_root));
@@ -557,6 +559,7 @@ impl bindings::ride::kernel::bus::HostDelivery for HostState {
     fn drop(&mut self, rep: Resource<HostDelivery>) -> wasmtime::Result<()> {
         if let Ok(mut entry) = self.table.delete(rep) {
             self.active_traces.remove(&entry.trace_id);
+            self.once_fs_traces.remove(&entry.trace_id);
             if let Some(responder) = entry.responder.take() {
                 if let DeliveryResponder::Unary(tx) = responder {
                     let _ = tx.send(Err(format!(
@@ -596,21 +599,7 @@ impl bindings::ride::kernel::bus::HostModuleContext for HostState {
     }
 
     fn node_info(&mut self, _ctx: Resource<HostModuleContext>) -> sys::NodeInfo {
-        let assets_dir = self
-            .module_ctx
-            .assets_dir
-            .as_ref()
-            .filter(|dir| dir.is_dir())
-            .map(|_| "/assets".to_string());
-        let role = match self.module_ctx.role {
-            NodeRole::Central => sys::NodeRole::Central,
-            NodeRole::Peer => sys::NodeRole::Peer,
-        };
-        sys::NodeInfo {
-            role,
-            home_dir: self.module_ctx.paths.root().display().to_string(),
-            assets_dir,
-        }
+        self.build_node_info()
     }
 
     fn has_extension(&mut self, _ctx: Resource<HostModuleContext>, iface: String) -> bool {
@@ -791,7 +780,7 @@ impl<T: 'static> bindings::ride::kernel::process::HostWithStore<T> for HasSelf<H
         req: process::SpawnRequest,
         stdin: Option<StreamReader<String>>,
     ) -> Result<StreamReader<process::ProcessEvent>, process::SpawnError> {
-        let (bus, caller, call_chain, telemetry) = accessor.with(|mut access| {
+        let (bus, caller, call_chain, telemetry, default_cwd) = accessor.with(|mut access| {
             let state = access.get();
             let caller = state.caller_key();
             let call_chain = state.resolve_call_chain(None, &caller);
@@ -800,6 +789,7 @@ impl<T: 'static> bindings::ride::kernel::process::HostWithStore<T> for HasSelf<H
                 caller,
                 call_chain,
                 Arc::clone(&state.telemetry),
+                state.module_ctx.paths.root().display().to_string(),
             )
         });
         let detail = format!("{} {}", req.command, req.args.join(" "));
@@ -825,11 +815,18 @@ impl<T: 'static> bindings::ride::kernel::process::HostWithStore<T> for HasSelf<H
                 Some(piped)
             }
         };
+        let cwd = match req.cwd.filter(|c| !c.trim().is_empty()) {
+            Some(cwd) => Some(cwd),
+            None => {
+                let _ = std::fs::create_dir_all(&default_cwd);
+                Some(default_cwd)
+            }
+        };
         let host_req = crate::host::HostSpawnRequest {
             command: req.command,
             args: req.args,
             env: req.env,
-            cwd: req.cwd,
+            cwd,
         };
         let raw_stream = crate::host::spawn_process(host_req, stdin)
             .map_err(|err| process::SpawnError::Failed(err.reason()))?;

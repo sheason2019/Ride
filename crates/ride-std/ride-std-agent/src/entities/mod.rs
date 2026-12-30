@@ -26,7 +26,7 @@ pub(crate) fn init() -> Result<(), String> {
 }
 
 pub(crate) async fn recover_on_boot() {
-    let connect_id = crate::ride::kernel::sys::env().connect_id;
+    let connect_id = crate::ride::kernel::sys::info().connect_id;
     let previous = std::fs::read_to_string(BOOT_ID_FILE).ok();
     if previous.as_deref() == Some(connect_id.as_str()) {
         return;

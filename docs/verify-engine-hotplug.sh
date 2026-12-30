@@ -48,23 +48,23 @@ start_central() {
     fail "the central never answered on $url"
 }
 
-say "starting central on $work/home, $url and installing ride-std OCI"
+say "starting central on $work/home, $url and installing ride-std-chat OCI (plus AsyncAPI deps)"
 start_central
-ride_b install "$work/dist/ride-std.oci" \
-    --approve kernel/host/fs --approve kernel/host/exec --approve kernel/host/env \
+ride_b install "$work/dist/ride-std-chat.oci" \
     >/dev/null 2>&1 || fail "initial OCI module install failed"
 
-say "1/3 hot-reinstalling ride-std OCI without restart"
-ride_b install "$work/dist/ride-std.oci" \
-    --approve kernel/host/fs --approve kernel/host/exec --approve kernel/host/env \
+say "1/3 hot-reinstalling ride-std-chat OCI without restart"
+ride_b install "$work/dist/ride-std-chat.oci" \
     >"$work/install.log" 2>&1 || {
     cat "$work/install.log" >&2
     fail "1/3: OCI module reinstall failed"
 }
-ride_b list | grep -q "ride-std" || fail "1/3: ride-std not listed after reinstall"
+ride_b list | grep -q "ride-std-chat" || fail "1/3: ride-std-chat not listed after reinstall"
 
-say "2/3 installing ride-std-ext OCI"
-ride_b install "$work/dist/ride-std-ext.oci" >/dev/null 2>&1 || fail "2/3: ride-std-ext install failed"
+say "2/3 installing ride-std-ext-dispatch OCI"
+ride_b install "$work/dist/ride-std-ext-dispatch.oci" \
+    --approve kernel/host/fs --approve kernel/host/exec \
+    >/dev/null 2>&1 || fail "2/3: ride-std-ext-dispatch install failed"
 
 say "3/3 verifying central health via doctor"
 ride_d --json >/dev/null || fail "3/3: central stopped answering after swap"

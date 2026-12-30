@@ -12,14 +12,19 @@
     "channels": {
       "rpc": {
         "address": "example/rpc",
+        "description": "Handle example local RPC requests",
         "x-default-permissions": "approve",
         "x-allow-list": [],
         "messages": {
           "request": {
-            "payload": { "type": "object" }
+            "payload": {
+              "type": "object"
+            }
           },
           "reply": {
-            "payload": { "type": "object" }
+            "payload": {
+              "type": "object"
+            }
           }
         }
       }
@@ -29,11 +34,23 @@
         "action": "receive",
         "x-mode": "request",
         "x-locality": "local",
-        "channel": { "$ref": "#/channels/rpc" },
-        "messages": [{ "$ref": "#/channels/rpc/messages/request" }],
+        "channel": {
+          "$ref": "#/channels/rpc"
+        },
+        "messages": [
+          {
+            "$ref": "#/channels/rpc/messages/request"
+          }
+        ],
         "reply": {
-          "channel": { "$ref": "#/channels/rpc" },
-          "messages": [{ "$ref": "#/channels/rpc/messages/reply" }]
+          "channel": {
+            "$ref": "#/channels/rpc"
+          },
+          "messages": [
+            {
+              "$ref": "#/channels/rpc/messages/reply"
+            }
+          ]
         }
       }
     }

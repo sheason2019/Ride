@@ -47,9 +47,9 @@ pub use candidates::{
 };
 pub use channel::{MODULES_CHANNEL, ModuleChangeNotice, ModuleRpcExt};
 pub use identity::{
-    CanonicalId, KERNEL_ORIGIN, PackageDependency, SemVer, canonicalize_channel,
-    channel_pattern_matches, compile_address_template, is_wildcard_channel, parse_channel_pattern,
-    pattern_specificity_key, storage_key, version_satisfies,
+    CanonicalId, KERNEL_ORIGIN, SemVer, canonicalize_channel, channel_pattern_matches,
+    compile_address_template, is_wildcard_channel, parse_channel_pattern, pattern_specificity_key,
+    storage_key, version_satisfies,
 };
 pub use install::{BatchInstallItem, BatchInstallReport, ModuleLoader, ModuleReport};
 pub use layout::{is_oci_layout_path, is_oci_tar_path};
@@ -111,19 +111,12 @@ pub struct ModuleView {
     pub disabled: bool,
     #[serde(default = "state::default_explicit")]
     pub explicit: bool,
-    #[serde(default)]
-    pub is_meta: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub dependencies: Vec<PackageDependency>,
     /// Permissions defined (owned) by this module for other modules to consume.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub defined_permissions: Vec<PermissionDefinitionView>,
     /// Permissions requested by this module with resolved metadata and grant state.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_permissions: Vec<PermissionGrantView>,
-    /// Canonical permission IDs that currently block activation (`install` policy, non-optional).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pending_permissions: Vec<String>,
     #[serde(default)]
     pub has_wasm: bool,
     #[serde(default)]
@@ -354,21 +347,6 @@ pub fn module_grant_views(
             ),
         };
         let decision = lookup_grant(&state.permission_grants, &op.pattern);
-        let satisfied = if crate::permissions::requires_wasi_reinstantiate(&op.pattern) {
-            decision == Some(PermissionDecision::Allow)
-        } else {
-            matches!(
-                decision,
-                Some(PermissionDecision::Allow | PermissionDecision::Ask)
-            )
-        };
-        let pending = !op.optional
-            && !in_allow_list
-            && matches!(
-                default_permission,
-                DefaultPermission::Approve | DefaultPermission::Reject
-            )
-            && !satisfied;
         views.push(PermissionGrantView {
             permission: op.pattern.clone(),
             provider,
@@ -378,32 +356,25 @@ pub fn module_grant_views(
             in_allow_list,
             optional: op.optional,
             decision,
-            pending,
         });
     }
     views
 }
 
-pub fn module_pending_permissions(
+/// Informational list of non-default-allow external permissions declared by `module`
+/// (used in remote package previews; never blocks installation or activation).
+pub fn module_declared_notable_permissions(
     module: &ModuleManifest,
-    state: &ModuleState,
     all_defs: &[PermissionDefinitionView],
 ) -> Vec<String> {
-    module_grant_views(module, state, all_defs)
+    let blank = ModuleState::new(&module.id, &module.version);
+    module_grant_views(module, &blank, all_defs)
         .into_iter()
-        .filter(|g| g.pending)
+        .filter(|g| {
+            !g.optional && !g.in_allow_list && g.default_permission != DefaultPermission::Allow
+        })
         .map(|g| g.permission)
         .collect()
-}
-
-/// Whether the module package is effectively active: not disabled and all
-/// required `install`-policy permissions approved.
-pub fn module_effectively_enabled(
-    module: &ModuleManifest,
-    state: &ModuleState,
-    all_defs: &[PermissionDefinitionView],
-) -> bool {
-    !state.disabled && module_pending_permissions(module, state, all_defs).is_empty()
 }
 
 /// Directories of one installed OCI module package under `<home>/modules/<storage_key>/`.

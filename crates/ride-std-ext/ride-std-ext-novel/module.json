@@ -231,6 +231,7 @@
         },
         "x-mode": "request",
         "x-locality": "central",
+        "description": "Create and drive hidden save-specific co-creation agents for dynamic novels",
         "messages": [
           {
             "$ref": "#/channels/agentSessionApi/messages/request"
@@ -254,6 +255,7 @@
         },
         "x-mode": "publish",
         "x-locality": "any",
+        "description": "Stream live story generation turns into the Dynamic Novel reader MiniApp",
         "messages": [
           {
             "$ref": "#/channels/agentEventsLive/messages/event"
@@ -287,6 +289,7 @@
         },
         "x-mode": "gather",
         "x-locality": "local",
+        "description": "Inject active novel blueprint, outline, and save context into the agent prompt",
         "messages": [
           {
             "$ref": "#/channels/agentExtInstruction/messages/request"
@@ -310,6 +313,7 @@
         },
         "x-mode": "gather",
         "x-locality": "local",
+        "description": "Register dynamic novel authoring, outline, and scene-presentation tools for agents",
         "messages": [
           {
             "$ref": "#/channels/agentExtToolCatalog/messages/request"
@@ -356,6 +360,7 @@
         },
         "x-mode": "gather",
         "x-locality": "local",
+        "description": "Preserve key novel canon and save state facts when conversation history compacts",
         "messages": [
           {
             "$ref": "#/channels/agentExtCompactionFacts/messages/request"

@@ -11,7 +11,6 @@ import {
   TopFab,
   cn,
   formatCjkSpacing,
-  useToast,
 } from '@ride/ui';
 import type { RideModuleSdk } from '@ride/sdk';
 import { configRpc } from '../shared/api';
@@ -93,7 +92,6 @@ export function ModuleConfigView({
   onSaved,
 }: ModuleConfigViewProps) {
   const { t, i18n } = useTranslation();
-  const { showToast } = useToast();
   const [modules, setModules] = useState<ModuleConfigEntry[]>([]);
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, unknown>>({});
@@ -106,10 +104,6 @@ export function ModuleConfigView({
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const sectionRefs = useRef<Record<string, HTMLElement | null>>({});
   const pendingJumpKeyRef = useRef<string | null>(null);
-  const tRef = useRef(t);
-  const showToastRef = useRef(showToast);
-  tRef.current = t;
-  showToastRef.current = showToast;
 
   const hydrate = useCallback(
     (list: ModuleConfigEntry[], preferredSection?: string | null) => {
@@ -149,7 +143,6 @@ export function ModuleConfigView({
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setGlobalIssues([msg]);
-      showToastRef.current(tRef.current('loadFailed', { error: msg }), 'error');
     } finally {
       setLoading(false);
     }
@@ -244,7 +237,6 @@ export function ModuleConfigView({
     if (!isDirty || saving) return;
     const localErrors: Record<string, string[]> = {};
     let firstBadKey: string | null = null;
-    let firstIssue: string | null = null;
     for (const mod of dirtyModules) {
       const key = entryKey(mod);
       const found = collectDraftIssues(mod.root, drafts[key]);
@@ -252,14 +244,12 @@ export function ModuleConfigView({
         localErrors[key] = found;
         if (!firstBadKey) {
           firstBadKey = key;
-          firstIssue = found[0];
         }
       }
     }
-    if (firstBadKey && firstIssue) {
+    if (firstBadKey) {
       setSectionIssues(localErrors);
       jumpToSection(firstBadKey);
-      showToast(firstIssue, 'error');
       return;
     }
 
@@ -267,7 +257,6 @@ export function ModuleConfigView({
     const nextDraftUpdates: Record<string, unknown> = {};
     const nextSnapUpdates: Record<string, string> = {};
     const nextSectionIssues: Record<string, string[]> = {};
-    const savedTitles: string[] = [];
     let firstFailedKey: string | null = null;
 
     try {
@@ -301,15 +290,11 @@ export function ModuleConfigView({
           const freshDraft = fieldValueToDraft(mod.root, savedVal);
           nextDraftUpdates[key] = freshDraft;
           nextSnapUpdates[key] = JSON.stringify(draftToValue(mod.root, freshDraft));
-          savedTitles.push(
-            formatCjkSpacing(resolveI18nLabel(mod.title, mod.title_i18n, i18n.language)),
-          );
           onSaved?.(mod.section);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           nextSectionIssues[key] = [msg];
           if (!firstFailedKey) firstFailedKey = key;
-          showToast(t('saveFailed', { error: msg }), 'error');
         }
       }
       if (Object.keys(nextDraftUpdates).length > 0) {
@@ -319,11 +304,6 @@ export function ModuleConfigView({
       setSectionIssues(nextSectionIssues);
       if (firstFailedKey) {
         jumpToSection(firstFailedKey);
-      } else if (savedTitles.length > 0) {
-        showToast(
-          formatCjkSpacing(t('savedModuleConfig', { name: savedTitles.join(' · ') })),
-          'success',
-        );
       }
     } finally {
       setSaving(false);
@@ -333,13 +313,10 @@ export function ModuleConfigView({
     currentValues,
     dirtyModules,
     drafts,
-    i18n.language,
     isDirty,
     jumpToSection,
     onSaved,
     saving,
-    showToast,
-    t,
   ]);
 
   const syncStateRef = useRef({

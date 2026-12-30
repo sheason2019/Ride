@@ -147,7 +147,12 @@ pub fn install(ctx: &Ctx<'_>) -> JsResult<()> {
                     "origin": c.origin(),
                     "role": role,
                     "homeDir": info.home_dir,
+                    "userHome": info.user_home,
                     "assetsDir": info.assets_dir,
+                    "os": info.os,
+                    "arch": info.arch,
+                    "machineCode": info.machine_code,
+                    "connectId": info.connect_id,
                     "extensions": c.extensions(),
                 })
                 .to_string()

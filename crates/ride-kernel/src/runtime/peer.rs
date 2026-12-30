@@ -17,7 +17,6 @@ use crate::host::RidePaths;
 use crate::module::channel::ModuleChannelState;
 use crate::module::{ModuleLoader, ModuleRpcExt, PeerModuleEntry, storage_key};
 use crate::permission_broker::PermissionChannelState;
-use crate::permissions::{PermissionGrants, grants_allow, requires_wasi_reinstantiate};
 use crate::wasm::{Bus, KernelError, NodeRole};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -150,17 +149,10 @@ impl PeerState {
             }
             None => true,
         };
-        let wasi_grants_unchanged = |a: &PermissionGrants, b: &PermissionGrants| {
-            a.keys()
-                .chain(b.keys())
-                .filter(|perm| requires_wasi_reinstantiate(perm))
-                .all(|perm| grants_allow(a, perm) == grants_allow(b, perm))
-        };
         let unchanged = mounted.wasm_sha256 == entry.wasm_sha256
             && mounted.assets_sha256 == entry.assets_sha256
             && assets_present
             && mounted.central_origin_url.as_deref() == central_origin_url
-            && wasi_grants_unchanged(&mounted.grants, &entry.grants)
             && mounted.peer_entry.manifest == entry.manifest
             && mounted.version == entry.version;
         if unchanged {
@@ -536,7 +528,7 @@ mod tests {
             wasm_size: 0,
             assets_sha256: None,
             assets_size: 0,
-            grants: PermissionGrants::new(),
+            grants: crate::permissions::PermissionGrants::new(),
             manifest: ModuleManifest::new(id).with_wasm("mod.wasm"),
         };
 

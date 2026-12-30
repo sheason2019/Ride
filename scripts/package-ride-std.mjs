@@ -49,15 +49,6 @@ export const MODULE_CONFIGS = {
     uiTarget: "chat",
     uiSource: "crates/ride-std/ui/dist/chat",
   },
-  "ride-std": {
-    group: "ride-std",
-    displayName: "Ride Standard Suite",
-    category: "collections",
-    tags: ["collection", "core", "recommended"],
-    meta: true,
-    manifestPath: "crates/ride-std/module.json",
-    description: "Ride standard core module collection (meta-package)",
-  },
   "ride-std-ext-dispatch": {
     group: "ride-std-ext",
     displayName: "Local Tools Dispatch",
@@ -109,15 +100,6 @@ export const MODULE_CONFIGS = {
     description: "Zero-dispatch JS module authoring workspace using the bundled ride_js_runtime.wasm",
     extraWasmCrates: ["ride-js-runtime"],
     wasmAssets: [{ wasm: "ride_js_runtime.wasm", rel: "ride_js_runtime.wasm" }],
-  },
-  "ride-std-ext": {
-    group: "ride-std-ext",
-    displayName: "Ride Extensions Suite",
-    category: "collections",
-    tags: ["collection", "extensions"],
-    meta: true,
-    manifestPath: "crates/ride-std-ext/module.json",
-    description: "Ride optional extension module collection (meta-package)",
   },
 };
 
@@ -914,13 +896,9 @@ function extractAsyncApiSummary(manifest) {
 }
 
 export function buildCandidateCatalog(root, moduleNames, { rawTag, builtAt, catalogName, catalogDescription }) {
-  const ordered = [
-    ...moduleNames.filter((name) => MODULE_CONFIGS[name].meta),
-    ...moduleNames.filter((name) => !MODULE_CONFIGS[name].meta),
-  ];
   let protocol = null;
   let version = null;
-  const modules = ordered.map((modName) => {
+  const modules = moduleNames.map((modName) => {
     const modCfg = MODULE_CONFIGS[modName];
     const { manifest } = readManifest(root, modCfg);
     const refName = normalizeTag(rawTag, manifest.version, modName);
@@ -941,7 +919,6 @@ export function buildCandidateCatalog(root, moduleNames, { rawTag, builtAt, cata
       tags: modCfg.tags ?? [],
       permissions,
       provides_channels,
-      is_meta: Boolean(modCfg.meta),
     };
   });
   return {

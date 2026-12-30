@@ -12,6 +12,7 @@ import {
   type HostEventFrame,
   type HostFailure,
   type PendingApprovalRequest,
+  type PermissionGuideNotice,
   type RuntimeApprovalDecision,
   type SharedStateMap,
   type SyncedUiModule,
@@ -97,6 +98,9 @@ export function useHostShell(customBridge?: HostBridge) {
   const [lastModulesUpdate, setLastModulesUpdate] = useState<
     (ModulesUpdatedEvent & { seq: number }) | null
   >(null);
+  const [lastPermissionGuide, setLastPermissionGuide] = useState<
+    (PermissionGuideNotice & { seq: number }) | null
+  >(null);
   const [error, setError] = useState<HostFailure | null>(null);
   const [rawSharedState, setRawSharedState] = useState<SharedStateMap | null>(null);
 
@@ -111,6 +115,7 @@ export function useHostShell(customBridge?: HostBridge) {
   const subscribedBridgeRef = useRef<HostBridge | null>(null);
   const uiModulesRevisionRef = useRef(0);
   const modulesUpdateSeqRef = useRef(0);
+  const permissionGuideSeqRef = useRef(0);
   const syncGenRef = useRef(0);
   const resubscribeRef = useRef<(() => void) | null>(null);
 
@@ -162,9 +167,12 @@ export function useHostShell(customBridge?: HostBridge) {
     }
   }, [location.pathname, dedicatedEntry]);
 
-  const openCentralPage = useCallback((detail = false, moduleId?: string) => {
+  const openCentralPage = useCallback((detail = false, moduleId?: string, permission?: string) => {
     if (moduleId) {
-      navigateRef.current(`/central/modules/${encodeURIComponent(moduleId)}`);
+      const base = `/central/modules/${encodeURIComponent(moduleId)}`;
+      navigateRef.current(
+        permission ? `${base}?permission=${encodeURIComponent(permission)}` : base,
+      );
       return;
     }
     navigateRef.current(detail ? '/central/detail' : '/central');
@@ -212,6 +220,14 @@ export function useHostShell(customBridge?: HostBridge) {
         break;
       case 'pending_permissions':
         setPendingPermissions(Array.isArray(frame.data) ? frame.data : EMPTY_PENDING_PERMISSIONS);
+        break;
+      case 'permission_guide':
+        if (frame.data) {
+          setLastPermissionGuide({
+            ...frame.data,
+            seq: ++permissionGuideSeqRef.current,
+          });
+        }
         break;
       case 'ui_modules':
         uiModulesRevisionRef.current += 1;
@@ -544,6 +560,7 @@ export function useHostShell(customBridge?: HostBridge) {
     uiModules,
     moduleSync,
     lastModulesUpdate,
+    lastPermissionGuide,
     error,
     theme,
     locale,

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowLeft, Layers, Package } from 'lucide-react';
+import { ArrowLeft, Package } from 'lucide-react';
 import * as m from 'motion/react-m';
 import { useTranslation } from 'react-i18next';
 import {
@@ -130,22 +130,12 @@ export function CandidateModuleDetailView({
 
             <div className="min-w-0 flex-1">
               <div className="flex min-w-0 items-center gap-2">
-                {module.is_meta ? (
-                  <span
-                    title={t('candidateMetaBadge')}
-                    aria-label={t('candidateMetaBadge')}
-                    className="inline-flex shrink-0 items-center text-primary"
-                  >
-                    <Layers size={18} aria-hidden="true" />
-                  </span>
-                ) : (
-                  <span
-                    aria-hidden="true"
-                    className="inline-flex shrink-0 items-center text-muted-foreground"
-                  >
-                    <Package size={18} />
-                  </span>
-                )}
+                <span
+                  aria-hidden="true"
+                  className="inline-flex shrink-0 items-center text-muted-foreground"
+                >
+                  <Package size={18} />
+                </span>
                 <h1 className="m-0 min-w-0 break-words text-[20px] leading-snug font-medium tracking-tight text-foreground select-text sm:text-[22px]">
                   {module.name}
                 </h1>
@@ -171,9 +161,6 @@ export function CandidateModuleDetailView({
               <span className="font-mono text-xs text-muted-foreground tabular-nums">
                 {versionRange ?? module.version}
               </span>
-              {module.is_meta && (
-                <Badge variant="secondary">{t('candidateMetaBadge')}</Badge>
-              )}
             </div>
             {module.summary && (
               <p className="m-0 text-xs leading-relaxed text-muted-foreground">

@@ -50,7 +50,7 @@ fn truncate(text: String) -> String {
 
 fn shell_for(command: &str) -> (&'static str, Vec<String>) {
     #[cfg(target_arch = "wasm32")]
-    let windows = crate::ride::kernel::sys::env().os == "windows";
+    let windows = crate::ride::kernel::sys::info().os == "windows";
     #[cfg(not(target_arch = "wasm32"))]
     let windows = cfg!(target_os = "windows");
     if windows {
@@ -80,15 +80,6 @@ pub(crate) async fn execute(
     on_output: Option<&dyn Fn(ToolOutputEvent) -> bool>,
     cancel_delivery: Option<&crate::ride::kernel::bus::Delivery>,
 ) -> Result<Vec<ContentBlock>, String> {
-    let fs_cwd = cwd.as_deref().map(super::host_fs_path);
-    if let Some(fs_cwd) = &fs_cwd
-        && !fs_cwd.is_dir()
-    {
-        let shown = super::tools_files::unmap_host_path(fs_cwd.as_path())
-            .display()
-            .to_string();
-        return Err(format!("directory {shown} does not exist"));
-    }
     let budget = input
         .timeout_ms
         .map(Duration::from_millis)

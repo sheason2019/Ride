@@ -328,9 +328,30 @@ globalThis.ride = {
     rename: (from, to) => unwrap(__ride_fs_rename(from, to)),
   },
   sys: {
-    env: () => JSON.parse(__ride_sys_env()),
+    info: () => JSON.parse(__ride_sys_info()),
     hostFsPath: (p) => __ride_sys_host_fs_path(p),
     unmapHostPath: (p) => __ride_sys_unmap_host_path(p),
+  },
+  permissions: {
+    async check(permission) {
+      return globalThis.ride.bus.requestJson(
+        "kernel/permissions/ensure",
+        { permission: String(permission), mode: "check" },
+        { node: "local" },
+      );
+    },
+    async ensure(permission, opts = {}) {
+      return globalThis.ride.bus.requestJson(
+        "kernel/permissions/ensure",
+        {
+          permission: String(permission),
+          mode: opts.mode === "check" ? "check" : "ensure",
+          ...(opts.detail != null ? { detail: String(opts.detail) } : {}),
+          ...(opts.guide ? { guide: true } : {}),
+        },
+        { node: "local" },
+      );
+    },
   },
   process: {
     async spawn(req, withStdin = false) {

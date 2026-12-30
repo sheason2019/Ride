@@ -40,11 +40,12 @@ pub const KERNEL_MODULES_CHANNEL: &str = "kernel/modules";
 pub const KERNEL_MODULES_INSTALL_CHANNEL: &str = "kernel/modules/install";
 pub const KERNEL_PERMISSIONS_CHANNEL: &str = "kernel/permissions";
 pub const KERNEL_PERMISSIONS_PENDING_CHANNEL: &str = "kernel/permissions/pending";
+pub const KERNEL_PERMISSIONS_ENSURE_CHANNEL: &str = "kernel/permissions/ensure";
+pub const KERNEL_PERMISSIONS_GUIDE_CHANNEL: &str = "kernel/permissions/guide";
 
 /// Virtual kernel capability channels (no bus frames; governed by the same channel ACL table).
 pub const VIRTUAL_HOST_FS: &str = "kernel/host/fs";
 pub const VIRTUAL_HOST_EXEC: &str = "kernel/host/exec";
-pub const VIRTUAL_HOST_ENV: &str = "kernel/host/env";
 pub const VIRTUAL_CLIPBOARD_READ: &str = "kernel/clipboard/read";
 pub const VIRTUAL_CLIPBOARD_WRITE: &str = "kernel/clipboard/write";
 

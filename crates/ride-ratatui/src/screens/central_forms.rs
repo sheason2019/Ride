@@ -4,22 +4,14 @@ use crate::engine::widgets::editor::Editor;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ride_kernel::foundation::KERNEL_CONFIG_RELOAD_CHANNEL;
 use ride_kernel::permissions::{
-    VIRTUAL_CLIPBOARD_READ, VIRTUAL_CLIPBOARD_WRITE, VIRTUAL_HOST_ENV, VIRTUAL_HOST_EXEC,
-    VIRTUAL_HOST_FS, builtin_kernel_definitions, resolve_channel_definition,
+    VIRTUAL_CLIPBOARD_READ, VIRTUAL_CLIPBOARD_WRITE, VIRTUAL_HOST_EXEC, VIRTUAL_HOST_FS,
+    builtin_kernel_definitions, resolve_channel_definition,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingApprovalItem {
-    pub token: String,
-    pub label: String,
-    pub hint: String,
-}
-
-pub(super) fn describe_permission_zh(perm_id: &str) -> String {
+pub(crate) fn describe_permission_zh(perm_id: &str) -> String {
     match perm_id {
         VIRTUAL_HOST_FS => "读写宿主机 (/host)".to_string(),
         VIRTUAL_HOST_EXEC => "执行宿主机命令".to_string(),
-        VIRTUAL_HOST_ENV => "读取宿主机环境变量".to_string(),
         VIRTUAL_CLIPBOARD_READ => "读取系统剪贴板".to_string(),
         VIRTUAL_CLIPBOARD_WRITE => "写入系统剪贴板".to_string(),
         KERNEL_CONFIG_RELOAD_CHANNEL => "重载共享配置".to_string(),
@@ -29,18 +21,6 @@ pub(super) fn describe_permission_zh(perm_id: &str) -> String {
             _ => "访问外部消息通道".to_string(),
         },
     }
-}
-
-pub(super) fn collect_pending_items(perms: &[String]) -> Vec<PendingApprovalItem> {
-    let mut items = Vec::with_capacity(perms.len());
-    for perm in perms {
-        items.push(PendingApprovalItem {
-            label: perm.clone(),
-            token: perm.clone(),
-            hint: describe_permission_zh(perm),
-        });
-    }
-    items
 }
 
 use super::central_resources::ResourceScopeFilter;
@@ -67,16 +47,6 @@ pub enum Panel {
         editor: Editor,
         error: Option<String>,
     },
-    Approve {
-        module: String,
-        version: String,
-        pending: Vec<PendingApprovalItem>,
-        checked: Vec<bool>,
-        cursor: usize,
-        remote_spec: Option<String>,
-        download_info: Option<(u64, u64)>,
-        error: Option<String>,
-    },
     ConfirmDisable {
         module: String,
         confirm: bool,
@@ -96,25 +66,11 @@ pub enum PanelOutcome {
     Stay,
     Close,
     RefreshResources,
-    AddCentral {
-        url: String,
-        secret: Option<String>,
-    },
-    Connect {
-        url: String,
-        secret: Option<String>,
-    },
+    AddCentral { url: String, secret: Option<String> },
+    Connect { url: String, secret: Option<String> },
     Install(String),
-    Approve {
-        module: String,
-        approve: Vec<String>,
-        remote_spec: Option<String>,
-    },
     Disable(String),
-    Remove {
-        module: String,
-        purge: bool,
-    },
+    Remove { module: String, purge: bool },
 }
 
 pub fn handle_panel_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
@@ -193,7 +149,6 @@ pub fn handle_panel_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
             edit_line(editor, key);
             PanelOutcome::Stay
         }
-        Panel::Approve { .. } => handle_approve_key(panel, key),
         Panel::ConfirmDisable { module, confirm } => match key.code {
             KeyCode::Up
             | KeyCode::Down
@@ -274,63 +229,6 @@ fn handle_add_central_key(
     }
 }
 
-fn handle_approve_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
-    let Panel::Approve {
-        module,
-        pending,
-        checked,
-        cursor,
-        remote_spec,
-        error,
-        ..
-    } = panel
-    else {
-        return PanelOutcome::Stay;
-    };
-    *error = None;
-    match key.code {
-        KeyCode::Esc | KeyCode::Char('n' | 'N') => PanelOutcome::Close,
-        KeyCode::Up | KeyCode::Char('k') => {
-            *cursor = cursor.saturating_sub(1);
-            PanelOutcome::Stay
-        }
-        KeyCode::Down | KeyCode::Char('j') => {
-            *cursor = (*cursor + 1).min(pending.len().saturating_sub(1));
-            PanelOutcome::Stay
-        }
-        KeyCode::Char(' ') => {
-            if let Some(flag) = checked.get_mut(*cursor) {
-                *flag = !*flag;
-            }
-            PanelOutcome::Stay
-        }
-        KeyCode::Char('a' | 'A') => {
-            let all_checked = checked.iter().all(|v| *v);
-            checked.fill(!all_checked);
-            PanelOutcome::Stay
-        }
-        KeyCode::Enter | KeyCode::Char('y' | 'Y') => {
-            let mut approve: Vec<String> = Vec::new();
-            for (item, &is_checked) in pending.iter().zip(checked.iter()) {
-                if is_checked && !approve.contains(&item.token) {
-                    approve.push(item.token.clone());
-                }
-            }
-            if approve.is_empty() {
-                *error = Some("请至少勾选一项权限".to_string());
-                PanelOutcome::Stay
-            } else {
-                PanelOutcome::Approve {
-                    module: module.clone(),
-                    approve,
-                    remote_spec: remote_spec.clone(),
-                }
-            }
-        }
-        _ => PanelOutcome::Stay,
-    }
-}
-
 pub fn paste_into_panel(panel: &mut Panel, text: &str) {
     let single_line: String = text
         .trim()
@@ -365,7 +263,6 @@ pub fn paste_into_panel(panel: &mut Panel, text: &str) {
             *error = None;
         }
         Panel::Settings { .. }
-        | Panel::Approve { .. }
         | Panel::ConfirmDisable { .. }
         | Panel::ConfirmRemove { .. }
         | Panel::ResourceMonitor { .. } => {}

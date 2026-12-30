@@ -1,16 +1,14 @@
 //! Page 3: Dedicated Module Detail view (`CentralSubView::Module`) aligned with
-//! Tauri's `ModuleDetailView.tsx`, with lifecycle actions, dependencies,
-//! clickable per-permission grant toggles, and defined channels.
-
-use std::collections::{HashSet, VecDeque};
+//! Tauri's `ModuleDetailView.tsx`, with lifecycle actions, clickable per-permission
+//! grant toggles, and mirrored provided permissions.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ride_kernel::module::ModuleView;
-use ride_kernel::{DefaultPermission, OperationMode, PermissionDecision};
+use ride_kernel::{DefaultPermission, PermissionDecision};
 use unicode_width::UnicodeWidthStr;
 
-use crate::engine::widgets::text::{fit_ellipsis, wrap_chunks};
+use crate::engine::widgets::text::wrap_chunks;
 use crate::engine::{Justify, Style, SurfaceTheme, SurfaceTone, TextSpan, Tone, vnode as h};
 
 use super::central::{
@@ -21,8 +19,8 @@ use super::central_forms::describe_permission_zh;
 use super::central_modals::build_modal_vnode;
 use super::central_resources::module_detail_resource_rows;
 use super::meta_ui::{
-    BadgeTone, append_feedback_rows, blank_row, card_dims, fit_two_tone_bands, line_row,
-    line_row_id, lr_row, lr_row_id, rail_span, status_spans, two_tone_page_vnode,
+    append_feedback_rows, blank_row, card_dims, fit_two_tone_bands, line_row, line_row_id, lr_row,
+    rail_span, status_spans, two_tone_page_vnode,
 };
 
 const MODULE_MAX_WIDTH: u16 = 90;
@@ -96,7 +94,7 @@ fn build_module_sections(
         zone1.push(blank_row(w, hdr_bg));
     }
 
-    let (tone, badge) = module_status_badge(screen, view);
+    let (tone, badge) = module_status_badge(view);
     zone1.push(lr_row(
         vec![
             TextSpan::styled(view.id.clone(), Tone::Default)
@@ -185,12 +183,6 @@ fn build_module_actions_row(
         .map(|(idx, act)| {
             let selected = screen.module_focus == ModuleDetailFocus::Actions && idx == active_idx;
             let (label, fg, bg, bold) = match act {
-                ModuleDetailAction::Approve(_) if selected => {
-                    (" p 审批权限 ", Tone::Inverse, SurfaceTone::Cta, true)
-                }
-                ModuleDetailAction::Approve(_) => {
-                    (" p 审批权限 ", Tone::Accent, SurfaceTone::Chip, true)
-                }
                 ModuleDetailAction::Toggle => {
                     let lbl = if view.enabled {
                         " Space 停用 "
@@ -208,12 +200,6 @@ fn build_module_actions_row(
                 }
                 ModuleDetailAction::Upgrade => {
                     (" u 升级模块 ", Tone::Accent, SurfaceTone::Chip, true)
-                }
-                ModuleDetailAction::Rollback if selected => {
-                    (" b 回滚版本 ", Tone::Inverse, SurfaceTone::Cta, true)
-                }
-                ModuleDetailAction::Rollback => {
-                    (" b 回滚版本 ", Tone::Secondary, SurfaceTone::Chip, false)
                 }
                 ModuleDetailAction::Remove if selected => {
                     (" x 卸载模块 ", Tone::Error, SurfaceTone::RowFocus, true)
@@ -280,8 +266,6 @@ fn build_body_rows(
         rows.push(blank_row(w, bg));
     }
 
-    append_dep_rows(screen, view, w, bg, &mut rows, &mut focused_range);
-    rows.push(blank_row(w, bg));
     append_permission_rows(screen, view, w, bg, &mut rows, &mut focused_range);
     append_defined_channel_rows(screen, view, w, bg, &mut rows, &mut focused_range);
     if let Some(snap) = &screen.resource_stats {
@@ -303,161 +287,6 @@ fn build_body_rows(
     (rows, focused_range)
 }
 
-fn append_dep_rows(
-    screen: &CentralScreen,
-    view: &ModuleView,
-    w: usize,
-    bg: SurfaceTone,
-    rows: &mut Vec<h::HostVNode>,
-    focused_range: &mut Option<(usize, usize)>,
-) {
-    let deps = collect_flat_dependencies(screen, view);
-    let dep_title = if deps.is_empty() {
-        "依赖 · 无".to_string()
-    } else {
-        format!("依赖 ({})", deps.len())
-    };
-    let section_start = rows.len();
-    rows.push(line_row(
-        vec![
-            TextSpan::styled(dep_title, Tone::Default)
-                .with_bg(bg)
-                .bold(),
-        ],
-        w,
-        bg,
-    ));
-    for (idx, (dep_id, ver_req, installed)) in deps.into_iter().enumerate() {
-        let selected = screen.module_focus == ModuleDetailFocus::Dep(idx);
-        let row_bg = if selected { SurfaceTone::RowFocus } else { bg };
-        let row_id = format!("module:dep:{idx}");
-        let start = if idx == 0 { section_start } else { rows.len() };
-        let desc_tone = if selected {
-            Tone::Secondary
-        } else {
-            Tone::Muted
-        };
-        if let Some(mod_view) = installed {
-            let has_pending = !mod_view.pending_permissions.is_empty();
-            let (dtone, dbadge) = module_status_badge(screen, mod_view);
-            if has_pending {
-                let right_node = h::rich_text(
-                    vec![
-                        TextSpan::styled(" 审批 ", Tone::Inverse)
-                            .with_bg(SurfaceTone::Cta)
-                            .bold(),
-                    ],
-                    Style::row()
-                        .w(6)
-                        .h(1)
-                        .bg(SurfaceTone::Cta)
-                        .with_id(format!("module:dep-approve:{}", mod_view.id)),
-                );
-                let title_span = TextSpan::styled(
-                    fit_ellipsis(&mod_view.id, w.saturating_sub(9).max(8)),
-                    Tone::Default,
-                )
-                .with_bg(row_bg);
-                let title_span = if selected {
-                    title_span.bold()
-                } else {
-                    title_span
-                };
-                rows.push(h::row(
-                    Style::row()
-                        .w(w as u16)
-                        .h(1)
-                        .bg(row_bg)
-                        .justify(Justify::SpaceBetween),
-                    vec![
-                        h::rich_text_trunc(
-                            vec![rail_span(selected, row_bg), title_span],
-                            Style::row()
-                                .w(w.saturating_sub(7) as u16)
-                                .h(1)
-                                .bg(row_bg)
-                                .with_id(row_id.clone())
-                                .hover_surface(),
-                        ),
-                        right_node,
-                    ],
-                ));
-            } else {
-                let status = status_spans(dtone, dbadge, row_bg);
-                let rw: usize = status.iter().map(|s| s.text.width()).sum();
-                let title_span = TextSpan::styled(
-                    fit_ellipsis(&mod_view.id, w.saturating_sub(rw + 3).max(8)),
-                    Tone::Default,
-                )
-                .with_bg(row_bg);
-                let title_span = if selected {
-                    title_span.bold()
-                } else {
-                    title_span
-                };
-                rows.push(
-                    lr_row_id(
-                        vec![rail_span(selected, row_bg), title_span],
-                        status,
-                        w,
-                        row_bg,
-                        row_id.clone(),
-                    )
-                    .hover_surface(),
-                );
-            }
-            rows.push(
-                line_row_id(
-                    vec![
-                        rail_span(selected, row_bg),
-                        TextSpan::styled(format!("v{}", mod_view.version), desc_tone)
-                            .with_bg(row_bg),
-                    ],
-                    w,
-                    row_bg,
-                    row_id,
-                )
-                .hover_surface(),
-            );
-        } else {
-            let ver = ver_req
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| "未安装".to_string());
-            let title_span = TextSpan::styled(dep_id, Tone::Muted).with_bg(row_bg);
-            let title_span = if selected {
-                title_span.bold()
-            } else {
-                title_span
-            };
-            rows.push(
-                lr_row_id(
-                    vec![rail_span(selected, row_bg), title_span],
-                    status_spans(BadgeTone::Warn, "缺失", row_bg),
-                    w,
-                    row_bg,
-                    row_id.clone(),
-                )
-                .hover_surface(),
-            );
-            rows.push(
-                line_row_id(
-                    vec![
-                        rail_span(selected, row_bg),
-                        TextSpan::styled(ver, desc_tone).with_bg(row_bg),
-                    ],
-                    w,
-                    row_bg,
-                    row_id,
-                )
-                .hover_surface(),
-            );
-        }
-        if selected {
-            *focused_range = Some((start, rows.len()));
-        }
-    }
-}
-
 fn append_permission_rows(
     screen: &CentralScreen,
     view: &ModuleView,
@@ -468,9 +297,9 @@ fn append_permission_rows(
 ) {
     let text_w = w.saturating_sub(2).max(1);
     let perm_title = if view.required_permissions.is_empty() {
-        "所需权限 · 无需额外权限".to_string()
+        "使用的权限 · 无需额外权限".to_string()
     } else {
-        format!("所需权限 ({})", view.required_permissions.len())
+        format!("使用的权限 ({})", view.required_permissions.len())
     };
     let section_start = rows.len();
     rows.push(line_row(
@@ -497,7 +326,7 @@ fn append_permission_rows(
         let start = if idx == 0 { section_start } else { rows.len() };
         let effective = effective_grant_decision(grant);
         let pills = build_permission_pills(idx, effective, focused_choice, selected);
-        let pills_w = pills.len() * 6 + 2;
+        let pills_w = pills.len() * 6 + pills.len().saturating_sub(1);
         let desc = if !grant.description.is_empty() {
             grant.description.clone()
         } else {
@@ -510,13 +339,7 @@ fn append_permission_rows(
         } else {
             title_span
         };
-        let mut line1_left = vec![rail_span(selected, row_bg), title_span];
-        if grant.optional {
-            line1_left.push(TextSpan::styled("  [可选]", Tone::Muted).with_bg(row_bg));
-        }
-        if grant.pending {
-            line1_left.push(TextSpan::styled("  [待审批]", Tone::Warning).with_bg(row_bg));
-        }
+        let line1_left = vec![rail_span(selected, row_bg), title_span];
         rows.push(h::row(
             Style::row()
                 .w(w as u16)
@@ -562,7 +385,12 @@ fn build_permission_pills(
     focused_choice: Option<usize>,
     row_selected: bool,
 ) -> Vec<h::HostVNode> {
-    let pill_defs = [
+    let deny_bg = if row_selected {
+        SurfaceTone::Header
+    } else {
+        SurfaceTone::RowFocus
+    };
+    let pill_defs: &[(&str, &str, PermissionDecision, SurfaceTone, Tone)] = &[
         (
             "allow",
             " 允许 ",
@@ -581,18 +409,14 @@ fn build_permission_pills(
             "deny",
             " 拒绝 ",
             PermissionDecision::Deny,
-            if row_selected {
-                SurfaceTone::Header
-            } else {
-                SurfaceTone::RowFocus
-            },
+            deny_bg,
             Tone::Error,
         ),
     ];
     pill_defs
-        .into_iter()
+        .iter()
         .enumerate()
-        .map(|(pill_idx, (key, lbl, dec, act_bg, act_fg))| {
+        .map(|(pill_idx, &(key, lbl, dec, act_bg, act_fg))| {
             let active = effective == dec;
             let targeted = focused_choice == Some(pill_idx);
             let (p_fg, p_bg, bold) = match (active, targeted) {
@@ -636,7 +460,7 @@ fn append_defined_channel_rows(
     rows.push(line_row(
         vec![
             TextSpan::styled(
-                format!("定义的通道 ({})", view.defined_permissions.len()),
+                format!("提供的权限 ({})", view.defined_permissions.len()),
                 Tone::Default,
             )
             .with_bg(bg)
@@ -654,12 +478,8 @@ fn append_defined_channel_rows(
             Tone::Muted
         };
         let start = if idx == 0 { section_start } else { rows.len() };
-        let badge = format!(
-            "{} · {}",
-            operation_mode_str(def.mode),
-            default_perm_str(def.default_permission)
-        );
-        let badge_w = badge.width();
+        let (policy_lbl, policy_tone) = default_perm_badge(def.default_permission);
+        let badge_w = policy_lbl.width();
         if 2 + def.id.width() + 2 + badge_w <= w {
             let title_span = TextSpan::styled(def.id.clone(), Tone::Default).with_bg(row_bg);
             let title_span = if selected {
@@ -669,7 +489,7 @@ fn append_defined_channel_rows(
             };
             rows.push(lr_row(
                 vec![rail_span(selected, row_bg), title_span],
-                vec![TextSpan::styled(badge, Tone::Secondary).with_bg(row_bg)],
+                vec![TextSpan::styled(policy_lbl, policy_tone).with_bg(row_bg)],
                 w,
                 row_bg,
             ));
@@ -686,7 +506,7 @@ fn append_defined_channel_rows(
                 if ci == 0 {
                     rows.push(lr_row(
                         vec![rail_span(selected, row_bg), title_span],
-                        vec![TextSpan::styled(badge.clone(), Tone::Secondary).with_bg(row_bg)],
+                        vec![TextSpan::styled(policy_lbl, policy_tone).with_bg(row_bg)],
                         w,
                         row_bg,
                     ));
@@ -702,11 +522,7 @@ fn append_defined_channel_rows(
         let desc = if !def.description.is_empty() {
             def.description.clone()
         } else {
-            format!(
-                "{} · {}",
-                operation_mode_zh(def.mode),
-                default_perm_zh(def.default_permission)
-            )
+            policy_lbl.to_string()
         };
         for chunk in wrap_chunks(&desc, text_w) {
             rows.push(line_row(
@@ -737,71 +553,12 @@ fn append_defined_channel_rows(
     }
 }
 
-fn operation_mode_str(mode: OperationMode) -> &'static str {
-    match mode {
-        OperationMode::Request => "request",
-        OperationMode::RequestStream => "request_stream",
-        OperationMode::Gather => "gather",
-        OperationMode::Publish => "publish",
-        OperationMode::Liveliness => "liveliness",
-        OperationMode::Virtual => "virtual",
-    }
-}
-
-fn default_perm_str(perm: DefaultPermission) -> &'static str {
+fn default_perm_badge(perm: DefaultPermission) -> (&'static str, Tone) {
     match perm {
-        DefaultPermission::Allow => "allow",
-        DefaultPermission::Approve => "approve",
-        DefaultPermission::Reject => "reject",
+        DefaultPermission::Allow => ("默认允许", Tone::Success),
+        DefaultPermission::Approve => ("默认询问", Tone::Warning),
+        DefaultPermission::Reject => ("默认拒绝", Tone::Error),
     }
-}
-
-fn operation_mode_zh(mode: OperationMode) -> &'static str {
-    match mode {
-        OperationMode::Request => "请求响应",
-        OperationMode::RequestStream => "流式请求",
-        OperationMode::Gather => "聚合通道",
-        OperationMode::Publish => "事件发布",
-        OperationMode::Liveliness => "存活探测",
-        OperationMode::Virtual => "宿主能力",
-    }
-}
-
-fn default_perm_zh(perm: DefaultPermission) -> &'static str {
-    match perm {
-        DefaultPermission::Allow => "默认允许",
-        DefaultPermission::Approve => "默认需审批",
-        DefaultPermission::Reject => "默认拒绝",
-    }
-}
-
-pub(super) fn collect_flat_dependencies<'a>(
-    screen: &'a CentralScreen,
-    root: &'a ModuleView,
-) -> Vec<(String, Option<String>, Option<&'a ModuleView>)> {
-    let mut queue = VecDeque::new();
-    queue.push_back(root.dependencies.as_slice());
-    let mut seen_mod = HashSet::new();
-    seen_mod.insert(root.id.as_str());
-    let mut seen_missing = HashSet::new();
-    let mut out = Vec::new();
-    while let Some(deps) = queue.pop_front() {
-        for dep in deps {
-            if let Some(m) = screen.modules.iter().find(|m| m.id == dep.package) {
-                if seen_mod.insert(m.id.as_str()) {
-                    out.push((m.id.clone(), dep.version.clone(), Some(m)));
-                    if !m.dependencies.is_empty() {
-                        queue.push_back(m.dependencies.as_slice());
-                    }
-                }
-            } else if !seen_mod.contains(dep.package.as_str())
-                && seen_missing.insert(dep.package.as_str())
-            {
-                out.push((dep.package.clone(), dep.version.clone(), None));
-            }
-        }
-    }
-    out
 }
 
 fn module_footer_items(screen: &CentralScreen) -> &'static [(&'static str, &'static str)] {
@@ -813,37 +570,15 @@ fn module_footer_items(screen: &CentralScreen) -> &'static [(&'static str, &'sta
             ("PgUp/Dn", "滚动"),
             ("Esc", "返回"),
         ],
-        ModuleDetailFocus::Dep(_) => &[
-            ("↑↓", "选择"),
-            ("↵", "查看/审批"),
-            ("PgUp/Dn", "滚动"),
+        ModuleDetailFocus::Channel(_) => &[("↑↓", "选择"), ("PgUp/Dn", "滚动"), ("Esc", "返回")],
+        ModuleDetailFocus::Actions => &[
+            ("←→", "动作"),
+            ("↵", "执行"),
+            ("Space", "启停"),
+            ("u", "升级"),
+            ("↑↓", "列表"),
             ("Esc", "返回"),
         ],
-        ModuleDetailFocus::Channel(_) => &[("↑↓", "选择"), ("PgUp/Dn", "滚动"), ("Esc", "返回")],
-        ModuleDetailFocus::Actions => {
-            let has_pending = screen.detail_module().is_some_and(|v| {
-                !v.pending_permissions.is_empty() || !screen.find_pending_dependencies(v).is_empty()
-            });
-            if has_pending {
-                &[
-                    ("←→", "动作"),
-                    ("↵", "执行"),
-                    ("p", "审批"),
-                    ("u", "升级"),
-                    ("↑↓", "列表"),
-                    ("Esc", "返回"),
-                ]
-            } else {
-                &[
-                    ("←→", "动作"),
-                    ("↵", "执行"),
-                    ("Space", "启停"),
-                    ("u", "升级"),
-                    ("↑↓", "列表"),
-                    ("Esc", "返回"),
-                ]
-            }
-        }
     }
 }
 

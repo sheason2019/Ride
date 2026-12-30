@@ -7,7 +7,7 @@ use crate::engine::widgets::editor::Editor;
 use crate::engine::widgets::text::{fit_ellipsis, truncate_to_display_width};
 use crate::engine::{ModalProps, Style, SurfaceTone, TextSpan, Tone, vnode as h};
 
-use super::central_forms::{Panel, PendingApprovalItem};
+use super::central_forms::Panel;
 use super::central_resources::build_resource_monitor_body;
 use super::meta_ui::{
     ModalInputSpec, blank_row, card_dims, choice_vnodes, error_vnodes, huh_input_vnodes, line_row,
@@ -59,26 +59,6 @@ pub(super) fn build_modal_vnode(
                 "ghcr.io/org/module",
                 error.as_deref(),
                 "↵ 安装",
-                w,
-            ),
-        ),
-        Panel::Approve {
-            module,
-            version,
-            pending,
-            checked,
-            cursor,
-            download_info,
-            error,
-            ..
-        } => (
-            format!("权限审批 · {module} v{version}"),
-            approve_body(
-                pending,
-                checked,
-                *cursor,
-                *download_info,
-                error.as_deref(),
                 w,
             ),
         ),
@@ -273,58 +253,6 @@ fn remove_body(essential: bool, choice: usize, w: usize) -> Vec<h::HostVNode> {
         &[
             ("modal:btn:submit", "↵ 确认", true),
             ("modal:btn:cancel", "Esc 取消", false),
-        ],
-        w,
-    ));
-    rows
-}
-
-fn approve_body(
-    pending: &[PendingApprovalItem],
-    checked: &[bool],
-    cursor: usize,
-    download_info: Option<(u64, u64)>,
-    error: Option<&str>,
-    w: usize,
-) -> Vec<h::HostVNode> {
-    let mut rows = Vec::new();
-    if let Some((missing, total)) = download_info {
-        let info = format!(
-            "待下载 {} KB / 共 {} KB（已命中缓存层自动跳过）",
-            missing.div_ceil(1024),
-            total.div_ceil(1024)
-        );
-        rows.push(line_row(
-            vec![TextSpan::styled(fit_ellipsis(&info, w), Tone::Muted).with_bg(SurfaceTone::Modal)],
-            w,
-            SurfaceTone::Modal,
-        ));
-        rows.push(blank_row(w, SurfaceTone::Modal));
-    }
-    for (i, item) in pending.iter().enumerate() {
-        let marker = if checked[i] { "[✓]" } else { "[ ]" };
-        let tone = if checked[i] {
-            Tone::Accent
-        } else {
-            Tone::Warning
-        };
-        rows.extend(choice_vnodes(
-            i == cursor,
-            marker,
-            &item.label,
-            Some(&item.hint),
-            tone,
-            w,
-            &format!("modal:approve:{i}"),
-        ));
-    }
-    rows.extend(error_vnodes(error, w));
-    rows.push(blank_row(w, SurfaceTone::Modal));
-    rows.push(modal_buttons_vnode(
-        &[
-            ("modal:btn:submit", "↵ 批准所选", true),
-            ("modal:btn:toggle", "Space 切换", false),
-            ("modal:btn:all", "a 全选", false),
         ],
         w,
     ));

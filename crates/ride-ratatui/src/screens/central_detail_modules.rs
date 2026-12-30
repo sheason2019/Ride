@@ -12,15 +12,8 @@ use super::central::{CentralScreen, DetailZone};
 use super::central_resources::format_module_inline_resource;
 use super::meta_ui::{BadgeTone, blank_row, line_row, lr_row_id, rail_span, status_spans};
 
-pub(super) fn module_status_badge(
-    screen: &CentralScreen,
-    b: &ModuleView,
-) -> (BadgeTone, &'static str) {
-    let has_pending = !b.pending_permissions.is_empty();
-    let has_pending_dep = !has_pending && !screen.find_pending_dependencies(b).is_empty();
-    if has_pending || has_pending_dep {
-        (BadgeTone::Warn, "待审批")
-    } else if b.last_error.is_some() {
+pub(super) fn module_status_badge(b: &ModuleView) -> (BadgeTone, &'static str) {
+    if b.last_error.is_some() {
         (BadgeTone::Err, "运行异常")
     } else if !b.warnings.is_empty() {
         (BadgeTone::Warn, "契约警告")
@@ -116,7 +109,7 @@ pub(super) fn append_zone2_modules(
     if list_rows == 1 {
         let idx = screen.module_cursor.min(filtered.len() - 1);
         let (_, b) = filtered[idx];
-        out.push(build_module_top_row(screen, idx, b, zone2_focused, w));
+        out.push(build_module_top_row(idx, b, zone2_focused, w));
         return;
     }
     let shown = (list_rows / 2).min(filtered.len());
@@ -251,14 +244,8 @@ fn build_filter_input_row(screen: &CentralScreen, w: usize, spacious: bool) -> h
     )
 }
 
-fn build_module_top_row(
-    screen: &CentralScreen,
-    pos: usize,
-    b: &ModuleView,
-    selected: bool,
-    w: usize,
-) -> h::HostVNode {
-    let (tone, badge) = module_status_badge(screen, b);
+fn build_module_top_row(pos: usize, b: &ModuleView, selected: bool, w: usize) -> h::HostVNode {
+    let (tone, badge) = module_status_badge(b);
     let row_bg = if selected {
         SurfaceTone::RowFocus
     } else {
@@ -293,7 +280,7 @@ fn append_module_tile(
         SurfaceTone::Elevated
     };
     let row_id = format!("detail:module:{pos}");
-    out.push(build_module_top_row(screen, pos, b, selected, w));
+    out.push(build_module_top_row(pos, b, selected, w));
     let ver_tone = if selected {
         Tone::Secondary
     } else {

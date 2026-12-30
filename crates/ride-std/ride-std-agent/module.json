@@ -323,6 +323,7 @@
         },
         "x-mode": "request",
         "x-locality": "central",
+        "description": "Resolve default models and validate model selections when creating or running agents",
         "reply": {
           "channel": {
             "$ref": "#/channels/providerCatalogRead"
@@ -341,6 +342,7 @@
         },
         "x-mode": "publish",
         "x-locality": "any",
+        "description": "Keep available model metadata in sync as provider configurations change",
         "messages": [
           {
             "$ref": "#/channels/providerModelsLive/messages/event"
@@ -354,6 +356,7 @@
         },
         "x-mode": "request_stream",
         "x-locality": "central",
+        "description": "Send conversation prompts and stream LLM completions during agent turns",
         "messages": [
           {
             "$ref": "#/channels/providerLlmStream/messages/request"
@@ -656,7 +659,8 @@
           "$ref": "#/channels/agentExtConfigSchema"
         },
         "x-mode": "gather",
-        "x-locality": "central"
+        "x-locality": "central",
+        "description": "Expose agent profile settings schemas to the configuration coordinator"
       },
       "serveConfigApplySelf": {
         "action": "receive",

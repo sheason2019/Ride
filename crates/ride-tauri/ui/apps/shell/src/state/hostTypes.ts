@@ -72,12 +72,6 @@ export type ModuleSyncState =
       message: string;
     };
 
-export interface PackageDependency {
-  package: string;
-  version?: string | null;
-  optional?: boolean;
-}
-
 export type ModuleSourceInfo =
   | { kind: 'binary' }
   | {
@@ -86,7 +80,6 @@ export type ModuleSourceInfo =
       digest: string;
       config_digest: string;
       metadata_digest?: string;
-      last_good_digest?: string | null;
     };
 
 export type PermissionDecision = 'allow' | 'ask' | 'deny';
@@ -125,7 +118,33 @@ export interface PermissionGrantView {
   in_allow_list?: boolean;
   optional?: boolean;
   decision?: PermissionDecision | null;
-  pending?: boolean;
+}
+
+export type PermissionEnsureMode = 'check' | 'ensure';
+export type PermissionEnsureStatus =
+  | 'granted'
+  | 'promptable'
+  | 'denied'
+  | 'needs_settings'
+  | 'undeclared';
+
+export interface PermissionEnsureResponse {
+  granted: boolean;
+  status: PermissionEnsureStatus;
+  permission: string;
+  decision?: PermissionDecision | null;
+  default_permission: DefaultPermission;
+  settings_route: string;
+}
+
+export interface PermissionGuideNotice {
+  caller: string;
+  permission: string;
+  description: string;
+  reason?: string;
+  detail?: string | null;
+  settings_route: string;
+  created_at_ms: number;
 }
 
 export interface PendingApprovalRequest {
@@ -148,17 +167,14 @@ export interface ModuleView {
   version: string;
   protocol?: string;
   shells?: Record<string, string>;
-  /** Whether the module package is currently running (not disabled and no pending approvals). */
+  /** Whether the module package is currently running (not disabled). */
   enabled: boolean;
   /** Whether the user switched this module package off. */
   disabled?: boolean;
   /** `true` when explicitly installed by the user; `false` when installed as a dependency. */
   explicit?: boolean;
-  is_meta?: boolean;
-  dependencies?: PackageDependency[];
   defined_permissions?: PermissionDefinitionView[];
   required_permissions?: PermissionGrantView[];
-  pending_permissions?: string[];
   has_wasm?: boolean;
   has_assets?: boolean;
   essential: boolean;
@@ -227,7 +243,6 @@ export interface ModuleReport {
   version: string;
   installed?: boolean;
   enabled: boolean;
-  pending?: string[];
   warnings?: string[];
   last_error?: string | null;
 }
@@ -274,7 +289,6 @@ export interface CandidateModuleView {
   tags?: string[];
   permissions?: string[];
   provides_channels?: string[];
-  is_meta?: boolean;
   source_reference: string;
   source_name: string;
   status: CandidateInstallStatus;
@@ -297,7 +311,6 @@ export interface RemoteModulePreview {
   permissions?: string[];
   provides_channels?: string[];
   defines?: PermissionDefinitionView[];
-  is_meta?: boolean;
   total_layer_bytes: number;
   missing_layer_bytes: number;
   layer_count: number;
@@ -362,6 +375,7 @@ export type HostEventFrame =
   | { type: 'shared_state'; data: SharedStateUpdatePayload }
   | { type: 'modules'; data: ModuleView[] | null }
   | { type: 'pending_permissions'; data: PendingApprovalRequest[] }
+  | { type: 'permission_guide'; data: PermissionGuideNotice }
   | { type: 'module_sync'; data: ModuleSyncState }
   | { type: 'connection_state'; data: ConnectionState }
   | { type: 'ui_modules'; data: SyncedUiModule[] }

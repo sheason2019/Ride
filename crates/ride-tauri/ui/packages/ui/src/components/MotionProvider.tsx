@@ -1,12 +1,10 @@
 import type { ReactNode } from 'react';
-import { LazyMotion, MotionConfig } from 'motion/react';
-
-const loadMotionFeatures = () => import('../lib/motionFeatures').then((mod) => mod.default);
+import { LazyMotion, MotionConfig, domMax } from 'motion/react';
 
 export function RideMotionProvider({ children }: { children: ReactNode }) {
   return (
     <MotionConfig reducedMotion="user">
-      <LazyMotion features={loadMotionFeatures} strict>
+      <LazyMotion features={domMax} strict>
         {children}
       </LazyMotion>
     </MotionConfig>

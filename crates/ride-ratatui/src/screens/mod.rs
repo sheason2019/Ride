@@ -19,4 +19,5 @@ pub use crate::engine::{SurfaceTheme, ThemeBrightness};
 pub use central::{
     CentralAction, CentralProbeStatus, CentralScreen, CentralSubView, DetailZone, SavedCentral,
 };
+pub(crate) use central_forms::describe_permission_zh;
 pub use empty::{EmptyAction, EmptyWorkspaceScreen};

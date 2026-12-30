@@ -138,7 +138,7 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "foundry_manage".into(),
-            description: "Inspect, self-debug, or manage installed modules on Central: `list` (includes `required_permissions`, `pending_permissions`, `warnings`, `last_error`), `version`, `manifest` (read an installed module's or remote `oci://...` module's complete self-contained `module.json` contract without assets), `http_probe` (in-kernel loopback HTTP test), `bus_probe` (single-module `request`/`gather` receive delivery + AsyncAPI schema check), `logs` (read `.ride-js.log` & mount state), `enable`, `disable`, `rollback`, `remove`, or `gc`.".into(),
+            description: "Inspect, self-debug, or manage installed modules on Central: `list` (includes `required_permissions`, `warnings`, `last_error`), `version`, `manifest` (read an installed module's or remote `oci://...` module's complete self-contained `module.json` contract without assets), `http_probe` (in-kernel loopback HTTP test), `bus_probe` (single-module `request`/`gather` receive delivery + AsyncAPI schema check), `logs` (read `.ride-js.log` & mount state), `enable`, `disable`, `rollback`, `remove`, or `gc`.".into(),
             input_schema_json: json!({
                 "type": "object",
                 "required": ["action"],

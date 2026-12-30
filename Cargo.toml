@@ -52,13 +52,37 @@ opt-level = 2
 [profile.dev.package.wasmtime-internal-cranelift]
 opt-level = 2
 
+[profile.dev.package.wasmtime-internal-core]
+opt-level = 2
+
+[profile.dev.package.wasmtime-internal-component-util]
+opt-level = 2
+
+[profile.dev.package.wasmtime-internal-unwinder]
+opt-level = 2
+
 [profile.dev.package.wasmtime-environ]
+opt-level = 2
+
+[profile.dev.package.cranelift-bforest]
+opt-level = 2
+
+[profile.dev.package.cranelift-bitset]
 opt-level = 2
 
 [profile.dev.package.cranelift-codegen]
 opt-level = 2
 
+[profile.dev.package.cranelift-control]
+opt-level = 2
+
+[profile.dev.package.cranelift-entity]
+opt-level = 2
+
 [profile.dev.package.cranelift-frontend]
+opt-level = 2
+
+[profile.dev.package.cranelift-native]
 opt-level = 2
 
 [profile.dev.package.regalloc2]
@@ -88,13 +112,37 @@ opt-level = 2
 [profile.test.package.wasmtime-internal-cranelift]
 opt-level = 2
 
+[profile.test.package.wasmtime-internal-core]
+opt-level = 2
+
+[profile.test.package.wasmtime-internal-component-util]
+opt-level = 2
+
+[profile.test.package.wasmtime-internal-unwinder]
+opt-level = 2
+
 [profile.test.package.wasmtime-environ]
+opt-level = 2
+
+[profile.test.package.cranelift-bforest]
+opt-level = 2
+
+[profile.test.package.cranelift-bitset]
 opt-level = 2
 
 [profile.test.package.cranelift-codegen]
 opt-level = 2
 
+[profile.test.package.cranelift-control]
+opt-level = 2
+
+[profile.test.package.cranelift-entity]
+opt-level = 2
+
 [profile.test.package.cranelift-frontend]
+opt-level = 2
+
+[profile.test.package.cranelift-native]
 opt-level = 2
 
 [profile.test.package.regalloc2]

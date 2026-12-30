@@ -274,64 +274,6 @@ pub fn publish_candidate_catalog(
     format!("sha256:{manifest_hex}")
 }
 
-pub fn publish_meta_package(
-    state: &MockState,
-    repo: &str,
-    module_id: &str,
-    tag: &str,
-    version: &str,
-    dependencies: serde_json::Value,
-) -> String {
-    let metadata = json!({
-        "id": module_id,
-        "version": version,
-        "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
-        "packages": dependencies
-    });
-    let metadata_bytes = serde_json::to_vec(&metadata).unwrap();
-    let meta_hex = sha256_hex(&metadata_bytes);
-    let wasm_cfg = WasmOciConfig {
-        created: None,
-        architecture: "wasm".to_string(),
-        os: "wasip3".to_string(),
-        layer_digests: Vec::new(),
-        component: None,
-    };
-    let cfg_bytes = serde_json::to_vec(&wasm_cfg).unwrap();
-    let cfg_hex = sha256_hex(&cfg_bytes);
-    let manifest = json!({
-        "schemaVersion": 2,
-        "mediaType": OCI_MANIFEST_MEDIA_TYPE,
-        "config": {
-            "mediaType": WASM_CONFIG_MEDIA_TYPE,
-            "digest": format!("sha256:{cfg_hex}"),
-            "size": cfg_bytes.len(),
-        },
-        "layers": [{
-            "mediaType": RIDE_MODULE_METADATA_MEDIA_TYPE,
-            "digest": format!("sha256:{meta_hex}"),
-            "size": metadata_bytes.len(),
-            "annotations": {
-                "org.opencontainers.image.title": "module.json"
-            }
-        }]
-    });
-    let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
-    let manifest_hex = sha256_hex(&manifest_bytes);
-
-    let mut blobs = state.blobs.lock().unwrap();
-    blobs.insert(format!("sha256:{cfg_hex}"), cfg_bytes);
-    blobs.insert(format!("sha256:{meta_hex}"), metadata_bytes);
-
-    let entry = ManifestEntry {
-        media_type: OCI_MANIFEST_MEDIA_TYPE.into(),
-        bytes: manifest_bytes,
-    };
-    let mut manifests = state.manifests.lock().unwrap();
-    manifests.insert(format!("{repo}:{tag}"), entry.clone());
-    manifests.insert(format!("{repo}@sha256:{manifest_hex}"), entry);
-    format!("sha256:{manifest_hex}")
-}
 pub async fn start_mock_servers() -> (
     Arc<MockState>,
     String,

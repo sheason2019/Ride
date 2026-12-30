@@ -188,7 +188,8 @@ To call or subscribe to another module's channel (inspect its full contract firs
 }
 ```
 - **`x-default-permissions: "allow"`**: auto-allowed (e.g. `chat/ext/miniapps`, `tauri/ext/entries`, `agent/ext/tool-catalog`).
-- **`x-default-permissions: "approve"`**: blocks mounting (`pending_permissions` on `foundry_install` / `foundry_manage({"action":"list"})`) until the user approves in the shell, unless the caller ID is in the provider's `"x-allow-list"`.
+- **`x-default-permissions: "approve"`**: modules always mount and run immediately inside their sandbox without install-time blocking; all runtime bus and virtual capabilities (`kernel/host/fs`, `kernel/host/exec`, etc.) are dynamically permission-gated and prompt interactively on demand (unless the caller ID is in `"x-allow-list"`), taking effect immediately with zero module restart.
+- **Self-service `ensure` API (`ride.permissions`)**: call `await ride.permissions.check(perm)` (non-blocking) or `await ride.permissions.ensure(perm, { detail?, guide? })` (returns `{ granted, status: "granted"|"promptable"|"denied"|"needs_settings"|"undeclared", decision, default_permission, settings_route }`). When `status === "needs_settings"`, guide the user to open `settings_route` (`/central/modules/<encoded_id>?permission=<encoded_perm>`) via `@ride/sdk` (`sdk.permissions.openSettings(perm)`) or TUI (`surface.navigate(settings_route)`).
 - **Authority polarity (`gather` / `publish` / `liveliness` vs `request`)**:
   - For `request` / `request_stream`, `"action": "receive"` is the single channel owner and `"action": "send"` is for callers.
   - For `gather` / `publish` / `liveliness`, `"action": "send"` is the **single channel owner** (e.g. `ride-std-chat` owns `chat/ext/miniapps`, `ride-std-agent` owns `agent/ext/*`) and `"action": "receive"` is for contributors/subscribers. Third-party modules contribute via `"action": "receive", "x-mode": "gather"` and can only `"action": "send", "x-mode": "gather"` on extension channels they define themselves (`<my-ns>/ext/*`).
@@ -209,8 +210,7 @@ All `payload` args accept `string | Uint8Array | ArrayBuffer | JSON object` (obj
 
 ### Built-In `kernel/*` Channels, Virtual Grants & Host Globals
 - **Virtual permissions** (declare `"action": "send", "x-mode": "virtual", "x-locality": "local"`, approval-gated):
-  - `kernel/host/fs` → mounts host FS at `/host` (use `ride.sys.hostFsPath(hostPath)` / `unmapHostPath(guestPath)` with `ride.fs`).
-  - `kernel/host/env` → `ride.sys.env() -> { cwd, os, arch, machineCode, connectId }`.
+  - `kernel/host/fs` → mounts host FS at `/host` (use `ride.sys.hostFsPath(hostPath)` / `unmapHostPath(guestPath)` with `ride.fs`). Static node metadata (always available, no permission required): `ride.sys.info() -> { role, homeDir, userHome, assetsDir, os, arch, machineCode, connectId }`.
   - `kernel/host/exec` → `const proc = await ride.process.spawn({ command, args?, env?, cwd? }, withStdin = false)` returns `{ events, writeStdin, closeStdin, kill }` where `for await (const ev of proc.events)` yields `{ type: "stdout"|"stderr", data: string }` and `{ type: "exit", code: number }`.
   - `kernel/clipboard/read` & `kernel/clipboard/write` → `ride.ratatui.clipboardReadText()` / `clipboardWrite(text)`.
 - **Shared config** (`kernel/config/<section>`, `action: "send", x-mode: "request", x-locality: "central"`, `approve`): `{"op":"get"}` → value|null; `{"op":"set","value":...}` → updates `<home>/config.json` and emits `{"sections":["<section>"]}` on `kernel/config/changed` (`receive`, `publish`, `local`, `allow`). Reload disk config via `kernel/config/reload` (`request`, `central`, `approve`).
@@ -219,13 +219,19 @@ All `payload` args accept `string | Uint8Array | ArrayBuffer | JSON object` (obj
 - **Lifecycle**: `kernel/flush` (`receive`, `publish`, `local`, `allow`), `kernel/link/up` (`receive`, `publish`, `local`, `allow`).
 - **Outbound HTTP (`fetch`)**: `const res = await fetch(url, { method?, headers?, body? })` → `{ ok, status, headers, arrayBuffer(), bytes(), text(), json() }` (no extra `kernel/*` permission required).
 
-### Zero-Bundler Shell UI `postMessage` Bridge (`assets/ui/**`)
-To receive host theme, locale, and mobile safe-area insets inside a MiniApp / Tauri Entry iframe without npm packages:
+### Zero-Bundler Shell UI `postMessage` Bridge & Transparent Surface Convention (`assets/ui/**`)
+- **Default transparent background**: Embedded sub-apps MUST keep `html, body` transparent (`background: transparent`) and declare `<meta name="color-scheme" content="light dark">` so they seamlessly inherit the host container's desktop non-fullscreen frosted-glass vibrancy (and fullscreen/mobile ambient canvas).
+- **Custom background opt-in**: When a sub-app intentionally needs a custom visual backdrop, set `--ride-app-background: <color>` on `:root` (with `@ride/tokens`/`module.css`) or paint its own root container background explicitly.
+- To receive host theme, locale, and mobile safe-area insets inside a MiniApp / Tauri Entry iframe without npm packages:
 ```js
 window.addEventListener("message", (e) => {
   const m = e.data;
   if (!m || typeof m !== "object") return;
-  if (m.type === "ride:env" || m.type === "ride:theme") document.documentElement.dataset.theme = m.theme?.mode || "light";
+  if (m.type === "ride:env" || m.type === "ride:theme") {
+    const mode = m.theme?.mode || "light";
+    document.documentElement.dataset.theme = mode;
+    document.documentElement.style.colorScheme = mode;
+  }
   if (m.type === "ride:env" || m.type === "ride:locale") document.documentElement.lang = m.locale || "en";
 });
 if (window.parent !== window) window.parent.postMessage({ type: "ride:ready" }, "*");

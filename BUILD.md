@@ -209,15 +209,14 @@ Copy-Item target\release\ride.exe "$env:USERPROFILE\.cargo\bin\ride.exe" -Force
   - CLI：`ride module install ghcr.io/sheason2019/ride-std`（先执行 `InspectRemote` 预览再拉取 CAS 层）或安装离线 `.oci.tar` / `.oci` 目录；支持 `ride module mirror set <registry> <mirror>`、离线 `ride module rollback <id>` 与 `ride module gc`。
   - TUI / Tauri 0-UI 空工作区：在节点扩展管理页直接输入标准 OCI 引用（如 `ghcr.io/<owner>/<module>`）或导入本地 `.oci.tar.gz` 包 -> 权限审批 -> 热替换秒进工作区。
 - **本地构建与 OCI 热安装**：运行
-  `node scripts/package-ride-std.mjs --format oci --verify-determinism` 产出
-  `dist/ride-std.oci` 与可直接通过 GUI「选择本地包…」导入的 `dist/ride-std-<version>.oci.tar.gz`，随后通过 `ride module install` 或 GUI 扩展页直接热安装到运行中的 Central；跑 Rust 集成测试前另执行 `--stage-only` 写入 `target/wasm32-wasip3/release`。
+  `node scripts/package-ride-std.mjs --module all --format oci --verify-determinism` 产出各独立模块的 `dist/<module>.oci` 与可直接通过 GUI「选择本地包…」导入的 `dist/<module>-<version>.oci.tar.gz`，随后通过 `ride module install` 或 GUI 扩展页直接热安装到运行中的 Central；跑 Rust 集成测试前另执行 `--stage-only` 写入 `target/wasm32-wasip3/release`。
 - **类 `tauri dev` 自动热监听（推荐本地迭代）**：
   - 第三方/通用 module：`ride module dev ./my-module [--url <central-url>]`（监听变化并自动热安装给指定 Central）。
   - `ride-std` 仓库内开发：`node scripts/dev-ride-std.mjs [--url <central-url>] [--watch-wasm]`（按改动的子模块增量重编 UI/wasm，刷新 `.oci` 后直接推给运行中的 Central，内核自动跳过未变更模块）。
 
 ## 4. 验证 module 安装（唯一不能跳过的一步）
 
-内核不内嵌 wasm，所以唯一诚实的问题是「目标 home 的 `modules/ride-std/code/` 里，
+内核不内嵌 wasm，所以唯一诚实的问题是「目标 home 的 `modules/<storage_key>/code/` 里，
 `module.json` 声明的每一个 wasm 都在，且与刚构建的那份逐字节相同」。
 
 ```sh
@@ -225,11 +224,11 @@ root=$(git rev-parse --show-toplevel)
 home=<目标 home>
 # 构建 wasm 并打包确定性 OCI Layout，再通过 ride module install 安装到目标 home：
 node scripts/package-ride-std.mjs --module all --format oci --verify-determinism --tag 0.2.0
-# ride-std 为纯安全核心模块，安装无需审批任何危险权限：
-ride module install ./dist/ride-std.oci --home "$home"
-# 如需文件/命令工具、外部输入源、时间戳、多子代理等扩展能力，按需安装 ride-std-ext：
-ride module install ./dist/ride-std-ext.oci --home "$home" \
-    --approve kernel/host/fs --approve kernel/host/exec --approve kernel/host/env
+# 安装 ride-std-chat 会自动从同目录解析并安装其 AsyncAPI 依赖（peer/agent/provider）：
+ride module install ./dist/ride-std-chat.oci --home "$home"
+# 如需文件/命令工具等扩展能力，按需安装对应扩展模块（默认沙箱运行，高危权限运行时按需审批或用 --approve 预授权）：
+ride module install ./dist/ride-std-ext-dispatch.oci --home "$home" \
+    --approve kernel/host/fs --approve kernel/host/exec
 ```
 
 验证：`ride doctor --url <url> --home <home>` 的 `mounted` 列出模块、`modules` 列出

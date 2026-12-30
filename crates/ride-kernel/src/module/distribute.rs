@@ -43,6 +43,36 @@ struct CacheBuildState<'a> {
     assets_blobs: HashMap<String, Vec<u8>>,
 }
 
+pub(super) fn resolve_module_assets_root_with_paths(
+    paths: &crate::host::RidePaths,
+    code_dir: &Path,
+    module: &ModuleManifest,
+    oci_index: Option<&OciAssetIndex>,
+) -> Result<Option<(PathBuf, String)>, String> {
+    let Some(assets_str) = module.normalized_assets() else {
+        return Ok(None);
+    };
+    if let Some(blob) = oci_index.and_then(|idx| idx.assets_layer.as_ref()) {
+        let root = paths.root().join("blobs").join("assets");
+        if let Some(dir) = assets_cache_dir(&root, &blob.sha256)
+            && has_cached_assets(&root, &blob.sha256)
+        {
+            return Ok(Some((dir, blob.sha256.clone())));
+        }
+        if let Some(bytes) = BlobCas::new(paths.blob_cache()).read_verified(&blob.sha256)? {
+            let dir = write_cached_assets(&root, &blob.sha256, &bytes)?;
+            return Ok(Some((dir, blob.sha256.clone())));
+        }
+    }
+    let assets_rel = archive::safe_relative(&assets_str)?;
+    let assets_dir = code_dir.join(&assets_rel);
+    if !assets_dir.is_dir() {
+        return Ok(None);
+    }
+    let (canon_assets, digest) = hash_confined_assets_dir(code_dir, &assets_dir)?;
+    Ok(Some((canon_assets, digest)))
+}
+
 impl ModuleLoader {
     /// Resolves a module's on-disk assets directory and deterministic content
     /// fingerprint (`sha256` hex) for either OCI-installed modules (unpacked
@@ -54,30 +84,7 @@ impl ModuleLoader {
         module: &ModuleManifest,
         oci_index: Option<&OciAssetIndex>,
     ) -> Result<Option<(PathBuf, String)>, String> {
-        let Some(assets_str) = module.normalized_assets() else {
-            return Ok(None);
-        };
-        if let Some(blob) = oci_index.and_then(|idx| idx.assets_layer.as_ref()) {
-            let root = self.context().paths.root().join("blobs").join("assets");
-            if let Some(dir) = assets_cache_dir(&root, &blob.sha256)
-                && has_cached_assets(&root, &blob.sha256)
-            {
-                return Ok(Some((dir, blob.sha256.clone())));
-            }
-            if let Some(bytes) =
-                BlobCas::new(self.context().paths.blob_cache()).read_verified(&blob.sha256)?
-            {
-                let dir = write_cached_assets(&root, &blob.sha256, &bytes)?;
-                return Ok(Some((dir, blob.sha256.clone())));
-            }
-        }
-        let assets_rel = archive::safe_relative(&assets_str)?;
-        let assets_dir = code_dir.join(&assets_rel);
-        if !assets_dir.is_dir() {
-            return Ok(None);
-        }
-        let (canon_assets, digest) = hash_confined_assets_dir(code_dir, &assets_dir)?;
-        Ok(Some((canon_assets, digest)))
+        resolve_module_assets_root_with_paths(&self.context().paths, code_dir, module, oci_index)
     }
 
     fn collect_peer_sources(&self) -> Result<Vec<PeerModuleSource>, String> {

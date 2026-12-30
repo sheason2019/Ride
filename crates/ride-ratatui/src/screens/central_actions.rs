@@ -9,8 +9,7 @@ use super::central::{
     ModuleDetailFocus, SettingsAction, choice_to_decision, decision_to_choice,
     effective_grant_decision,
 };
-use super::central_forms::{Panel, PanelOutcome, collect_pending_items, edit_line};
-use super::central_module_view::collect_flat_dependencies;
+use super::central_forms::{Panel, PanelOutcome, edit_line};
 
 impl CentralScreen {
     pub(super) fn handle_panel_outcome(&mut self, outcome: PanelOutcome) -> CentralAction {
@@ -43,20 +42,6 @@ impl CentralScreen {
                 self.panel = None;
                 self.begin_busy(format!("正在安装 {spec}…"));
                 CentralAction::Install(spec)
-            }
-            PanelOutcome::Approve {
-                module,
-                approve,
-                remote_spec,
-            } => {
-                self.panel = None;
-                if let Some(spec) = remote_spec {
-                    self.begin_busy(format!("正在下载并安装 {module}…"));
-                    CentralAction::InstallApproved { spec, approve }
-                } else {
-                    self.begin_busy(format!("正在审批 {module}…"));
-                    CentralAction::Enable { module, approve }
-                }
             }
             PanelOutcome::Disable(module) => {
                 self.panel = None;
@@ -460,26 +445,20 @@ impl CentralScreen {
             }
             KeyCode::Enter => self.activate_focused_module_item(&actions),
             KeyCode::Char(' ') => match self.module_focus {
-                ModuleDetailFocus::Permission { .. } | ModuleDetailFocus::Dep(_) => {
-                    self.activate_focused_module_item(&actions)
-                }
+                ModuleDetailFocus::Permission { .. } => self.activate_focused_module_item(&actions),
                 _ => self.toggle_detail_module(),
             },
             KeyCode::Char('u' | 'U') => self.upgrade_detail_module(),
-            KeyCode::Char('p' | 'P') => self.approve_detail_module_or_dep(),
-            KeyCode::Char('b' | 'B') => self.rollback_detail_module(),
             KeyCode::Char('x' | 'X' | 'd' | 'D') => self.open_remove_detail_module(),
             _ => CentralAction::None,
         }
     }
 
-    fn module_detail_counts(&self) -> (usize, usize, usize) {
+    fn module_detail_counts(&self) -> (usize, usize) {
         let Some(view) = self.detail_module() else {
-            return (0, 0, 0);
+            return (0, 0);
         };
-        let deps = collect_flat_dependencies(self, view).len();
         (
-            deps,
             view.required_permissions.len(),
             view.defined_permissions.len(),
         )
@@ -510,22 +489,14 @@ impl CentralScreen {
     }
 
     fn step_module_vertical(&mut self, down: bool) {
-        let (deps, perms, chans) = self.module_detail_counts();
+        let (perms, chans) = self.module_detail_counts();
         self.module_focus = if down {
             match self.module_focus {
-                ModuleDetailFocus::Actions if deps > 0 => ModuleDetailFocus::Dep(0),
-                ModuleDetailFocus::Dep(i) if i + 1 < deps => ModuleDetailFocus::Dep(i + 1),
-                ModuleDetailFocus::Actions | ModuleDetailFocus::Dep(_) if perms > 0 => {
-                    self.perm_focus(0)
-                }
+                ModuleDetailFocus::Actions if perms > 0 => self.perm_focus(0),
                 ModuleDetailFocus::Permission { idx, .. } if idx + 1 < perms => {
                     self.perm_focus(idx + 1)
                 }
-                ModuleDetailFocus::Actions
-                | ModuleDetailFocus::Dep(_)
-                | ModuleDetailFocus::Permission { .. }
-                    if chans > 0 =>
-                {
+                ModuleDetailFocus::Actions | ModuleDetailFocus::Permission { .. } if chans > 0 => {
                     ModuleDetailFocus::Channel(0)
                 }
                 ModuleDetailFocus::Channel(i) if i + 1 < chans => ModuleDetailFocus::Channel(i + 1),
@@ -536,12 +507,6 @@ impl CentralScreen {
                 ModuleDetailFocus::Channel(i) if i > 0 => ModuleDetailFocus::Channel(i - 1),
                 ModuleDetailFocus::Channel(_) if perms > 0 => self.perm_focus(perms - 1),
                 ModuleDetailFocus::Permission { idx, .. } if idx > 0 => self.perm_focus(idx - 1),
-                ModuleDetailFocus::Channel(_) | ModuleDetailFocus::Permission { .. }
-                    if deps > 0 =>
-                {
-                    ModuleDetailFocus::Dep(deps - 1)
-                }
-                ModuleDetailFocus::Dep(i) if i > 0 => ModuleDetailFocus::Dep(i - 1),
                 _ => ModuleDetailFocus::Actions,
             }
         };
@@ -549,39 +514,15 @@ impl CentralScreen {
     }
 
     fn focus_last_module_item(&mut self) {
-        let (deps, perms, chans) = self.module_detail_counts();
+        let (perms, chans) = self.module_detail_counts();
         self.module_focus = if chans > 0 {
             ModuleDetailFocus::Channel(chans - 1)
         } else if perms > 0 {
             self.perm_focus(perms - 1)
-        } else if deps > 0 {
-            ModuleDetailFocus::Dep(deps - 1)
         } else {
             ModuleDetailFocus::Actions
         };
         self.module_follow_focus.set(true);
-    }
-
-    pub(super) fn activate_module_dep(&mut self, idx: usize) -> CentralAction {
-        let Some(view) = self.detail_module() else {
-            return CentralAction::None;
-        };
-        let deps = collect_flat_dependencies(self, view);
-        let Some((_, _, Some(dep_view))) = deps.get(idx) else {
-            return CentralAction::None;
-        };
-        if !dep_view.pending_permissions.is_empty() {
-            let dep_id = dep_view.id.clone();
-            return self.open_approve_for_id(&dep_id);
-        }
-        let next_id = dep_view.id.clone();
-        self.detail_module_id = next_id;
-        self.module_action_idx = 0;
-        self.module_focus = ModuleDetailFocus::Actions;
-        self.module_follow_focus.set(false);
-        self.module_detail_scroll.set(0);
-        self.notice = None;
-        CentralAction::None
     }
 
     fn activate_focused_module_item(&mut self, actions: &[ModuleDetailAction]) -> CentralAction {
@@ -590,7 +531,6 @@ impl CentralScreen {
                 Some(act) => self.execute_module_detail_action(act),
                 None => CentralAction::None,
             },
-            ModuleDetailFocus::Dep(idx) => self.activate_module_dep(idx),
             ModuleDetailFocus::Permission { idx, choice } => {
                 let Some(view) = self.detail_module() else {
                     return CentralAction::None;
@@ -631,10 +571,8 @@ impl CentralScreen {
         action: ModuleDetailAction,
     ) -> CentralAction {
         match action {
-            ModuleDetailAction::Approve(target_id) => self.open_approve_for_id(&target_id),
             ModuleDetailAction::Toggle => self.toggle_detail_module(),
             ModuleDetailAction::Upgrade => self.upgrade_detail_module(),
-            ModuleDetailAction::Rollback => self.rollback_detail_module(),
             ModuleDetailAction::Remove => self.open_remove_detail_module(),
         }
     }
@@ -699,10 +637,6 @@ impl CentralScreen {
     }
 
     pub(super) fn toggle_module_view(&mut self, view: ModuleView) -> CentralAction {
-        let has_pending = !view.pending_permissions.is_empty();
-        if has_pending && !view.enabled {
-            return self.open_approve_for_view(view);
-        }
         if view.enabled {
             if view.essential {
                 self.panel = Some(Panel::ConfirmDisable {
@@ -723,48 +657,6 @@ impl CentralScreen {
         }
     }
 
-    fn approve_detail_module_or_dep(&mut self) -> CentralAction {
-        let Some(view) = self.detail_module().cloned() else {
-            return CentralAction::None;
-        };
-        if !view.pending_permissions.is_empty() {
-            return self.open_approve_for_view(view);
-        }
-        if let Some(dep) = self.find_pending_dependencies(&view).first().cloned() {
-            let dep_cloned = dep.clone();
-            return self.open_approve_for_view(dep_cloned);
-        }
-        self.notice = Some((false, format!("{} 无待审批权限", view.id)));
-        CentralAction::None
-    }
-
-    pub(super) fn open_approve_for_id(&mut self, module_id: &str) -> CentralAction {
-        let Some(view) = self.modules.iter().find(|m| m.id == module_id).cloned() else {
-            return CentralAction::None;
-        };
-        self.open_approve_for_view(view)
-    }
-
-    pub(super) fn open_approve_for_view(&mut self, view: ModuleView) -> CentralAction {
-        let items = collect_pending_items(&view.pending_permissions);
-        if items.is_empty() {
-            self.notice = Some((false, format!("{} 无待审批权限", view.id)));
-            return CentralAction::None;
-        }
-        let count = items.len();
-        self.panel = Some(Panel::Approve {
-            module: view.id,
-            version: view.version,
-            checked: vec![true; count],
-            pending: items,
-            cursor: 0,
-            remote_spec: None,
-            download_info: None,
-            error: None,
-        });
-        CentralAction::None
-    }
-
     fn upgrade_detail_module(&mut self) -> CentralAction {
         let Some(view) = self.detail_module() else {
             return CentralAction::None;
@@ -778,26 +670,6 @@ impl CentralScreen {
         let module = view.id.clone();
         self.begin_busy(format!("正在检查并升级 {module}…"));
         CentralAction::UpgradeModule { module, source_ref }
-    }
-
-    fn rollback_detail_module(&mut self) -> CentralAction {
-        let Some(view) = self.detail_module() else {
-            return CentralAction::None;
-        };
-        if matches!(
-            view.source,
-            ModuleSource::Oci {
-                last_good_digest: Some(_),
-                ..
-            }
-        ) {
-            let id = view.id.clone();
-            self.begin_busy(format!("正在回滚 {id}…"));
-            CentralAction::Rollback(id)
-        } else {
-            self.notice = Some((false, format!("{} 无可回滚版本", view.id)));
-            CentralAction::None
-        }
     }
 
     fn open_remove_detail_module(&mut self) -> CentralAction {

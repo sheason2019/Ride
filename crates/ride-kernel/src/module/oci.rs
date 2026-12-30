@@ -45,7 +45,6 @@ pub struct RemoteModulePreview {
     pub provides_channels: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub defines: Vec<PermissionDefinitionView>,
-    pub is_meta: bool,
     pub total_layer_bytes: u64,
     pub missing_layer_bytes: u64,
     pub layer_count: usize,
@@ -314,9 +313,7 @@ pub async fn inspect_remote(
     let defines = super::module_defined_permissions(&fetched.manifest);
     let mut all_defs = known_defs.to_vec();
     all_defs.extend(defines.iter().cloned());
-    let blank_state =
-        super::state::ModuleState::new(&fetched.manifest.id, &fetched.manifest.version);
-    let permissions = super::module_pending_permissions(&fetched.manifest, &blank_state, &all_defs);
+    let permissions = super::module_declared_notable_permissions(&fetched.manifest, &all_defs);
     let provides_channels = fetched.manifest.authority_patterns();
     Ok(RemoteModulePreview {
         id: fetched.manifest.id.clone(),
@@ -329,7 +326,6 @@ pub async fn inspect_remote(
         permissions,
         provides_channels,
         defines,
-        is_meta: fetched.manifest.is_meta_package(),
         total_layer_bytes,
         missing_layer_bytes,
         layer_count: fetched.validated.layers.len(),

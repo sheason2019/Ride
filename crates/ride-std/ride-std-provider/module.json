@@ -128,7 +128,8 @@
           "$ref": "#/channels/kernelConfigChanged"
         },
         "x-mode": "publish",
-        "x-locality": "local"
+        "x-locality": "local",
+        "description": "Refresh the model catalog automatically when shared provider settings change"
       },
       "serveCatalogRead": {
         "action": "receive",

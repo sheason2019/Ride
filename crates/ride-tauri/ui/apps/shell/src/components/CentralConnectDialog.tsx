@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import * as m from 'motion/react-m';
 import { useTranslation } from 'react-i18next';
-import { Button, Dialog, ProgressRing, TextField } from '@ride/ui';
+import { Button, Dialog, ProgressRing, TextField, useImeComposition } from '@ride/ui';
 import type { HostFailure } from '../state/hostTypes';
 import { useBackHandler } from '../state/backStack';
 import { formatFailureSummary } from '../state/hostFailure';
@@ -20,6 +20,7 @@ export function CentralConnectDialog({
   onConnect: (url: string, secret: string) => Promise<HostFailure | null>;
 }) {
   const { t } = useTranslation();
+  const secretIme = useImeComposition();
   const [urlInput, setUrlInput] = useState(initialUrl);
   const [secretInput, setSecretInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -104,7 +105,9 @@ export function CentralConnectDialog({
           value={secretInput}
           disabled={busy}
           onChange={(e) => setSecretInput(e.target.value)}
+          {...secretIme.compositionProps}
           onKeyDown={(e) => {
+            if (secretIme.isComposingKeyDown(e)) return;
             if (e.key === 'Enter') void handleSubmit();
           }}
         />

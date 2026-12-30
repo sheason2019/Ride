@@ -148,7 +148,8 @@
           "$ref": "#/channels/tauriExtEntries"
         },
         "x-mode": "gather",
-        "x-locality": "any"
+        "x-locality": "any",
+        "description": "Register the Ride Chat workspace tab in the desktop and mobile shell"
       },
       "reloadKernelConfig": {
         "action": "send",
@@ -156,7 +157,8 @@
           "$ref": "#/channels/kernelConfigReload"
         },
         "x-mode": "request",
-        "x-locality": "central"
+        "x-locality": "central",
+        "description": "Reload shared Central configuration after saving settings in the Chat UI"
       },
       "readState": {
         "action": "send",
@@ -164,7 +166,8 @@
           "$ref": "#/channels/kernelStateRead"
         },
         "x-mode": "request",
-        "x-locality": "local"
+        "x-locality": "local",
+        "description": "Restore the previously selected active agent across reloads"
       },
       "writeActiveAgent": {
         "action": "send",
@@ -172,7 +175,8 @@
           "$ref": "#/channels/kernelStateWriteActiveAgent"
         },
         "x-mode": "request",
-        "x-locality": "local"
+        "x-locality": "local",
+        "description": "Persist the currently selected agent ID in shared workspace state"
       },
       "onStateChanged": {
         "action": "receive",
@@ -180,7 +184,8 @@
           "$ref": "#/channels/kernelStateChanged"
         },
         "x-mode": "publish",
-        "x-locality": "local"
+        "x-locality": "local",
+        "description": "Sync the selected agent when updated from another connected client"
       },
       "readClipboard": {
         "action": "send",
@@ -189,6 +194,7 @@
         },
         "x-mode": "virtual",
         "x-locality": "local",
+        "description": "Paste images from the system clipboard directly into the TUI composer",
         "x-optional": true
       },
       "readPeerSession": {
@@ -198,6 +204,7 @@
         },
         "x-mode": "request",
         "x-locality": "local",
+        "description": "Render the agent list, conversation rows, and model options in the Chat UI",
         "messages": [
           {
             "$ref": "#/channels/peerSessionRead/messages/request"
@@ -211,6 +218,7 @@
         },
         "x-mode": "request",
         "x-locality": "local",
+        "description": "Send messages, switch models, interrupt turns, and manage agents from the Chat UI",
         "messages": [
           {
             "$ref": "#/channels/peerSessionControl/messages/request"
@@ -223,7 +231,8 @@
           "$ref": "#/channels/peerSessionStream"
         },
         "x-mode": "request_stream",
-        "x-locality": "local"
+        "x-locality": "local",
+        "description": "Receive live conversation and streaming output updates in the Chat UI"
       },
       "readPeerMedia": {
         "action": "send",
@@ -231,7 +240,8 @@
           "$ref": "#/channels/peerMediaRead"
         },
         "x-mode": "request",
-        "x-locality": "local"
+        "x-locality": "local",
+        "description": "Display inline image attachments stored in the peer media cache"
       },
       "callPaste": {
         "action": "send",
@@ -240,6 +250,7 @@
         },
         "x-mode": "request",
         "x-locality": "local",
+        "description": "Resolve pasted local file paths into image attachments in the TUI composer",
         "x-optional": true
       },
       "callProviderConfig": {
@@ -249,6 +260,7 @@
         },
         "x-mode": "request",
         "x-locality": "central",
+        "description": "Inspect, validate, and save LLM provider credentials from the Chat settings panel",
         "messages": [
           {
             "$ref": "#/channels/providerConfigRpc/messages/request"
@@ -270,6 +282,7 @@
         },
         "x-mode": "request",
         "x-locality": "central",
+        "description": "Apply per-agent profile edits submitted from the Chat settings panel",
         "x-optional": true
       },
       "serveConfigRpc": {
@@ -303,6 +316,7 @@
         },
         "x-mode": "request",
         "x-locality": "central",
+        "description": "Apply module configuration edits submitted from the Chat settings panel",
         "x-optional": true
       },
       "gatherMiniapps": {

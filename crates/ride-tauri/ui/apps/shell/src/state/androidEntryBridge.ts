@@ -9,6 +9,8 @@ import type {
   ModuleView,
   PendingApprovalRequest,
   PermissionDecision,
+  PermissionEnsureMode,
+  PermissionEnsureResponse,
   RuntimeApprovalDecision,
   SharedStateMap,
   SyncedUiModule,
@@ -269,6 +271,18 @@ export function createAndroidEntryHostBridge(): HostBridge {
       permission: string,
       decision: PermissionDecision,
     ) => invokeEntry<ModuleReport>('permission_set_grant', { packageId, permission, decision }),
+    permissionEnsure: (
+      packageId: string,
+      permission: string,
+      opts?: { mode?: PermissionEnsureMode; detail?: string; guide?: boolean },
+    ) =>
+      invokeEntry<PermissionEnsureResponse>('permission_ensure', {
+        packageId,
+        permission,
+        mode: opts?.mode ?? null,
+        detail: opts?.detail ?? null,
+        guide: opts?.guide ?? false,
+      }),
     syncModules: () => invokeEntry<ModuleSyncState>('sync_modules'),
     subscribeHostEvents: async (onFrame) => {
       const g = ensureGlobals();

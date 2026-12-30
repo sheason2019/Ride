@@ -202,6 +202,34 @@ async fn dispatch_entry_rpc(
                 .map_err(Failure::from)?;
             serde_json::to_value(report).map_err(|e| Failure::internal(e.to_string()))
         }
+        "permission_ensure" => {
+            let package_id = required_str(&args, "packageId")?;
+            let permission = required_str(&args, "permission")?;
+            let mode = match args.get("mode").cloned() {
+                Some(v) if !v.is_null() => serde_json::from_value::<ride_kernel::EnsureMode>(v)
+                    .map_err(|e| Failure::invalid(e.to_string()))?,
+                _ => ride_kernel::EnsureMode::default(),
+            };
+            let detail = args
+                .get("detail")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let guide = args.get("guide").and_then(Value::as_bool).unwrap_or(false);
+            let resp = state
+                .peer()?
+                .ensure_permission(
+                    package_id,
+                    ride_kernel::PermissionEnsureRequest {
+                        permission: permission.to_string(),
+                        mode,
+                        detail,
+                        guide,
+                    },
+                )
+                .await
+                .map_err(Failure::from)?;
+            serde_json::to_value(resp).map_err(|e| Failure::internal(e.to_string()))
+        }
         other => Err(Failure::invalid(format!(
             "unsupported entry host method `{other}`"
         ))),

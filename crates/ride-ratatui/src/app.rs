@@ -16,7 +16,7 @@ use ratatui::layout::Rect;
 use ride_kernel::module::ModuleView;
 use ride_kernel::{
     ConnectionState, KernelRuntime, ModuleSyncState, ModulesUpdated, PendingApprovalRequest,
-    SyncReason, SyncedModule,
+    PermissionGuideNotice, SyncReason, SyncedModule,
 };
 use tokio::sync::{broadcast, watch};
 
@@ -51,6 +51,8 @@ pub struct TuiAppHost {
     pub(crate) module_views_rx: watch::Receiver<Option<Vec<ModuleView>>>,
     pub(crate) pending_permissions_rx: watch::Receiver<Vec<PendingApprovalRequest>>,
     pub(crate) pending_permissions: Vec<PendingApprovalRequest>,
+    pub(crate) permission_guides_rx: broadcast::Receiver<PermissionGuideNotice>,
+    pub(crate) last_permission_guide: Option<(PermissionGuideNotice, Instant)>,
     pub(crate) modules_updated_rx: broadcast::Receiver<ModulesUpdated>,
     pub(crate) stats_refresh_in_flight: bool,
     pub(crate) last_stats_refresh: Option<Instant>,
@@ -77,8 +79,10 @@ impl TuiAppHost {
         let modules_rx = peer.modules();
         let routes_rx = registry.watch();
         let module_views_rx = peer.module_channel().expect("peer").watch();
-        let pending_permissions_rx = peer.permission_channel().expect("peer").watch_pending();
+        let perm_ch = peer.permission_channel().expect("peer");
+        let pending_permissions_rx = perm_ch.watch_pending();
         let pending_permissions = pending_permissions_rx.borrow().clone();
+        let permission_guides_rx = perm_ch.subscribe_guides();
         let modules_updated_rx = peer.modules_updated();
 
         let active_is_local = ride_kernel::locator_is_loopback(peer.url());
@@ -106,6 +110,8 @@ impl TuiAppHost {
             module_views_rx,
             pending_permissions_rx,
             pending_permissions,
+            permission_guides_rx,
+            last_permission_guide: None,
             modules_updated_rx,
             stats_refresh_in_flight: false,
             last_stats_refresh: None,
@@ -197,6 +203,13 @@ impl TuiAppHost {
             Ok(()) = self.pending_permissions_rx.changed() => {
                 self.pending_permissions = self.pending_permissions_rx.borrow_and_update().clone();
             }
+            res = self.permission_guides_rx.recv() => {
+                match res {
+                    Ok(notice) => self.handle_permission_guide(notice),
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => std::future::pending().await,
+                }
+            }
             _ = async {
                 match self.router.next_in_flight_deadline() {
                     Some(dl) => tokio::time::sleep_until(dl).await,
@@ -242,6 +255,34 @@ impl TuiAppHost {
                 Err(_) => break,
             }
         }
+        loop {
+            match self.permission_guides_rx.try_recv() {
+                Ok(notice) => self.handle_permission_guide(notice),
+                Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+                Err(_) => break,
+            }
+        }
+    }
+
+    pub(crate) fn handle_permission_guide(&mut self, notice: PermissionGuideNotice) {
+        let now = Instant::now();
+        let desc = if !notice.description.is_empty() {
+            notice.description.clone()
+        } else {
+            crate::screens::describe_permission_zh(&notice.permission)
+        };
+        self.toast.push(
+            LogLevel::Warn,
+            format!("「{}」需要 {} 权限（Ctrl+P 前往设置）", notice.caller, desc),
+            now,
+        );
+        self.last_permission_guide = Some((notice, now));
+    }
+
+    pub(crate) fn open_module_detail_screen(&mut self, module_id: &str, permission: Option<&str>) {
+        self.open_central_screen();
+        self.central_screen
+            .open_module_detail(module_id, permission);
     }
 
     pub(crate) fn push_sync_warning(&mut self, reason: SyncReason, warn: &str) {
@@ -293,6 +334,10 @@ impl TuiAppHost {
         for action in actions {
             match action {
                 HostAction::OpenManager => self.open_central_screen(),
+                HostAction::OpenModuleDetail {
+                    module_id,
+                    permission,
+                } => self.open_module_detail_screen(&module_id, permission.as_deref()),
                 HostAction::Quit => self.quit_requested = true,
             }
         }

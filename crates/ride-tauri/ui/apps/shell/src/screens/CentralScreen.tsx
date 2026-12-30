@@ -1,11 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
-import {
-  ArrowLeft,
-  ChevronRight,
-  Plus,
-  Trash2,
-} from 'lucide-react';
+import { ArrowLeft, ChevronRight, Plus, Trash2 } from 'lucide-react';
 import { AnimatePresence } from 'motion/react';
 import * as m from 'motion/react-m';
 import { useTranslation } from 'react-i18next';
@@ -170,6 +165,11 @@ export function CentralScreen({
     return { subView: 'list' as CentralSubView, activeModuleId: null };
   }, [location.pathname]);
 
+  const highlightPermission = useMemo(() => {
+    if (subView !== 'module') return null;
+    return new URLSearchParams(location.search).get('permission')?.trim() || null;
+  }, [subView, location.search]);
+
   const [drillDirection, setDrillDirection] = useState(1);
   const [actionBusy, setActionBusy] = useState(false);
   const [switchingUrl, setSwitchingUrl] = useState<string | null>(null);
@@ -278,15 +278,18 @@ export function CentralScreen({
     navigate('/central');
   };
 
-  const openModule = (moduleId: string) => {
-    if (activeModuleId === moduleId) return;
+  const openModule = (moduleId: string, permission?: string) => {
+    const query = permission ? `?permission=${encodeURIComponent(permission)}` : '';
+    const target = `/central/modules/${encodeURIComponent(moduleId)}${query}`;
+    if (location.pathname + location.search === target) return;
     setDrillDirection(1);
-    navigate(`/central/modules/${encodeURIComponent(moduleId)}`);
+    navigate(target, { state: { fromModule: subView === 'module' } });
   };
 
   const backFromModule = () => {
     setDrillDirection(-1);
-    navigate('/central/detail');
+    if ((location.state as { fromModule?: boolean } | null)?.fromModule) navigate(-1);
+    else navigate('/central/detail');
   };
 
   const activeModule = useMemo(
@@ -815,7 +818,9 @@ export function CentralScreen({
               incompatibleModules={incompatibleModuleNames}
               canRemove={Boolean(bridge.moduleRemove)}
               actionBusy={actionBusy}
+              highlightPermission={highlightPermission}
               manager={mgr}
+              onSelectModule={openModule}
               onBack={backFromModule}
             />
           ) : (

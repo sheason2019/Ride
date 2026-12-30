@@ -195,18 +195,6 @@ pub async fn candidate_upgrade(
 }
 
 #[tauri::command]
-pub async fn module_rollback(
-    state: State<'_, HostState>,
-    id: String,
-) -> Result<ModuleReport, Failure> {
-    state
-        .peer()?
-        .modules_rollback(&id)
-        .await
-        .map_err(Failure::from)
-}
-
-#[tauri::command]
 pub async fn module_set_enabled(
     state: State<'_, HostState>,
     id: String,
@@ -653,6 +641,30 @@ pub async fn permission_set_grant(
         .map_err(Failure::from)
 }
 
+#[tauri::command]
+pub async fn permission_ensure(
+    state: State<'_, HostState>,
+    package_id: String,
+    permission: String,
+    mode: Option<ride_kernel::EnsureMode>,
+    detail: Option<String>,
+    guide: Option<bool>,
+) -> Result<ride_kernel::PermissionEnsureResponse, Failure> {
+    state
+        .peer()?
+        .ensure_permission(
+            &package_id,
+            ride_kernel::PermissionEnsureRequest {
+                permission,
+                mode: mode.unwrap_or_default(),
+                detail,
+                guide: guide.unwrap_or(false),
+            },
+        )
+        .await
+        .map_err(Failure::from)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -703,13 +715,14 @@ mod tests {
 
         let src_with_lic = tmp.join("src-with-lic");
         std::fs::create_dir_all(&src_with_lic).unwrap();
+        std::fs::write(src_with_lic.join("stub.wasm"), b"\0asm\x01\0\0\0").unwrap();
         std::fs::write(
             src_with_lic.join("module.json"),
             serde_json::json!({
                 "id": "local/demo-license-mod",
                 "version": "0.2.0",
                 "protocol": ride_kernel::PROTOCOL_VERSION,
-                "packages": [{ "package": "local/meta-child", "version": "0.1.0" }]
+                "wasm": "stub.wasm"
             })
             .to_string(),
         )
@@ -723,13 +736,14 @@ mod tests {
 
         let src_no_lic = tmp.join("src-no-lic");
         std::fs::create_dir_all(&src_no_lic).unwrap();
+        std::fs::write(src_no_lic.join("stub.wasm"), b"\0asm\x01\0\0\0").unwrap();
         std::fs::write(
             src_no_lic.join("module.json"),
             serde_json::json!({
                 "id": "local/scratch-mod",
                 "version": "0.1.0",
                 "protocol": ride_kernel::PROTOCOL_VERSION,
-                "packages": [{ "package": "local/meta-child", "version": "0.1.0" }]
+                "wasm": "stub.wasm"
             })
             .to_string(),
         )

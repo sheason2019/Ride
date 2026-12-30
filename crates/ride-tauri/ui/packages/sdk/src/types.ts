@@ -74,6 +74,38 @@ export interface RidePreferencesSdk {
   subscribe(cb: (preferences: RideShellPreferences) => void): () => void;
 }
 
+export type PermissionEnsureMode = 'check' | 'ensure';
+export type PermissionEnsureStatus =
+  | 'granted'
+  | 'promptable'
+  | 'denied'
+  | 'needs_settings'
+  | 'undeclared';
+
+export interface PermissionEnsureOptions {
+  mode?: PermissionEnsureMode;
+  detail?: string;
+  guide?: boolean;
+}
+
+export interface PermissionEnsureResult {
+  granted: boolean;
+  status: PermissionEnsureStatus;
+  permission: string;
+  decision?: 'allow' | 'ask' | 'deny' | null;
+  default_permission: 'allow' | 'approve' | 'reject';
+  settings_route: string;
+}
+
+export interface RidePermissionsSdk {
+  /** Non-blocking query of whether this module currently holds `permission`. */
+  check(permission: string): Promise<PermissionEnsureResult>;
+  /** Checks `permission`, prompting interactively at runtime if promptable, or returning `needs_settings` with `settings_route`. */
+  ensure(permission: string, options?: PermissionEnsureOptions): Promise<PermissionEnsureResult>;
+  /** Opens the host's Module Detail permission switches (defaults to the calling module). */
+  openSettings(permission?: string, moduleId?: string): Promise<void>;
+}
+
 export type PlatformName = 'macos' | 'windows' | 'linux' | 'ios' | 'android';
 
 export function detectPlatform(): PlatformName {
@@ -107,6 +139,7 @@ export interface RideModuleSdk {
     registerBackHandler?(handler: () => boolean): () => void;
   };
   preferences?: RidePreferencesSdk;
+  permissions?: RidePermissionsSdk;
   layout: {
     /** Remaining system-bar/cutout insets for this module's box (already
      *  reduced by whatever the host chrome consumed), in CSS px. */

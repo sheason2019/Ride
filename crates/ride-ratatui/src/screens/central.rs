@@ -3,24 +3,24 @@
 //! Page 1 (`List`): Central Manager list (Local Central + saved remote nodes).
 //! Page 2 (`Detail`): Node overview / block CTA (`Zone 1`), calm Module list (`Zone 2`),
 //! and remote-only Settings & destructive removal (`Zone 3`).
-//! Page 3 (`Module`): Dedicated Module Detail view with permissions, dependencies, and lifecycle actions.
+//! Page 3 (`Module`): Dedicated Module Detail view with permissions and lifecycle actions.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashMap;
 
 use crate::engine::widgets::editor::Editor;
 use crate::engine::{HostHitMap, SurfaceTheme};
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ride_kernel::module::{ModuleReport, ModuleSource, ModuleView};
+use ride_kernel::module::{ModuleReport, ModuleView};
 use ride_kernel::{
     CentralEntry, ClusterResourceSnapshot, ConnectionState, DefaultPermission, ModuleSyncState,
     PermissionDecision, PermissionGrantView,
 };
 
 use super::central_detail_view::render_detail_page;
-use super::central_forms::{Panel, collect_pending_items, handle_panel_key, paste_into_panel};
+use super::central_forms::{Panel, handle_panel_key, paste_into_panel};
 use super::central_list_view::render_list_page;
 use super::central_module_view::render_module_page;
 use super::central_resources::{ResourceScopeFilter, monitor_entry_count};
@@ -49,17 +49,14 @@ pub(super) enum SettingsAction {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ModuleDetailAction {
-    Approve(String),
     Toggle,
     Upgrade,
-    Rollback,
     Remove,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ModuleDetailFocus {
     Actions,
-    Dep(usize),
     Permission { idx: usize, choice: usize },
     Channel(usize),
 }
@@ -127,10 +124,6 @@ pub enum CentralAction {
     },
     ProbeCentrals(Vec<String>),
     Install(String),
-    InstallApproved {
-        spec: String,
-        approve: Vec<String>,
-    },
     Enable {
         module: String,
         approve: Vec<String>,
@@ -140,7 +133,6 @@ pub enum CentralAction {
         module: String,
         source_ref: Option<String>,
     },
-    Rollback(String),
     Remove {
         module: String,
         purge: bool,
@@ -361,14 +353,12 @@ impl CentralScreen {
             self.module_focus = ModuleDetailFocus::Actions;
             return;
         };
-        let dep_len = super::central_module_view::collect_flat_dependencies(self, view).len();
         let perm_len = view.required_permissions.len();
         let ch_len = view.defined_permissions.len();
         self.module_focus = match self.module_focus {
-            ModuleDetailFocus::Dep(idx) if idx < dep_len => ModuleDetailFocus::Dep(idx),
             ModuleDetailFocus::Permission { idx, .. } if idx < perm_len => {
-                let choice =
-                    decision_to_choice(effective_grant_decision(&view.required_permissions[idx]));
+                let g = &view.required_permissions[idx];
+                let choice = decision_to_choice(effective_grant_decision(g));
                 ModuleDetailFocus::Permission { idx, choice }
             }
             ModuleDetailFocus::Channel(idx) if idx < ch_len => ModuleDetailFocus::Channel(idx),
@@ -384,55 +374,50 @@ impl CentralScreen {
         self.modules.iter().find(|m| m.id == self.detail_module_id)
     }
 
-    pub(super) fn find_pending_dependencies<'a>(
-        &'a self,
-        root: &ModuleView,
-    ) -> Vec<&'a ModuleView> {
-        let mut queue = VecDeque::new();
-        queue.push_back(root);
-        let mut visited = HashSet::new();
-        visited.insert(root.id.as_str());
-        let mut pending = Vec::new();
-        while let Some(cur) = queue.pop_front() {
-            for dep in &cur.dependencies {
-                if let Some(m) = self.modules.iter().find(|m| m.id == dep.package)
-                    && visited.insert(m.id.as_str())
-                {
-                    if !m.pending_permissions.is_empty() {
-                        pending.push(m);
-                    }
-                    queue.push_back(m);
-                }
-            }
+    /// Deep-links directly into a module's detail view, optionally focusing a
+    /// specific permission row so the user can toggle it immediately.
+    pub fn open_module_detail(&mut self, module_id: &str, permission: Option<&str>) {
+        self.detail_is_local = self.active_is_local;
+        self.detail_url = self.active_url.clone();
+        self.detail_module_id = module_id.to_string();
+        self.module_action_idx = 0;
+        self.panel = None;
+        self.notice = None;
+        if let Some(pos) = self
+            .filtered_modules()
+            .iter()
+            .position(|(_, m)| m.id == module_id)
+        {
+            self.module_cursor = pos;
+            self.detail_zone = DetailZone::Modules;
         }
-        pending
+        let target_perm_idx = permission.and_then(|perm| {
+            self.detail_module().and_then(|v| {
+                v.required_permissions
+                    .iter()
+                    .position(|g| g.permission == perm)
+            })
+        });
+        if let Some(idx) = target_perm_idx {
+            self.module_focus = ModuleDetailFocus::Permission { idx, choice: 0 };
+            self.module_follow_focus.set(true);
+        } else {
+            self.module_focus = ModuleDetailFocus::Actions;
+            self.module_follow_focus.set(false);
+            self.module_detail_scroll.set(0);
+        }
+        self.sub_view = CentralSubView::Module;
     }
 
     pub(super) fn module_detail_actions(&self) -> Vec<ModuleDetailAction> {
-        let Some(view) = self.detail_module() else {
+        if self.detail_module().is_none() {
             return Vec::new();
-        };
-        let mut actions = Vec::new();
-        if !view.pending_permissions.is_empty() {
-            actions.push(ModuleDetailAction::Approve(view.id.clone()));
-        } else {
-            if let Some(dep) = self.find_pending_dependencies(view).first() {
-                actions.push(ModuleDetailAction::Approve(dep.id.clone()));
-            }
-            actions.push(ModuleDetailAction::Toggle);
         }
-        actions.push(ModuleDetailAction::Upgrade);
-        if matches!(
-            view.source,
-            ModuleSource::Oci {
-                last_good_digest: Some(_),
-                ..
-            }
-        ) {
-            actions.push(ModuleDetailAction::Rollback);
-        }
-        actions.push(ModuleDetailAction::Remove);
-        actions
+        vec![
+            ModuleDetailAction::Toggle,
+            ModuleDetailAction::Upgrade,
+            ModuleDetailAction::Remove,
+        ]
     }
 
     pub fn set_resource_stats(&mut self, snapshot: ClusterResourceSnapshot) {
@@ -568,30 +553,6 @@ impl CentralScreen {
         });
     }
 
-    pub fn apply_remote_preview(
-        &mut self,
-        spec: String,
-        preview: ride_kernel::module::RemoteModulePreview,
-    ) {
-        self.busy = None;
-        self.notice = Some((
-            false,
-            format!("{} v{} 需要权限审批", preview.id, preview.version),
-        ));
-        let items = collect_pending_items(&preview.permissions);
-        let count = items.len();
-        self.panel = Some(Panel::Approve {
-            module: preview.id,
-            version: preview.version,
-            checked: vec![true; count],
-            pending: items,
-            cursor: 0,
-            remote_spec: Some(spec),
-            download_info: Some((preview.missing_layer_bytes, preview.total_layer_bytes)),
-            error: None,
-        });
-    }
-
     pub fn apply_report(&mut self, report: ModuleReport) {
         self.busy = None;
         if !(self.sub_view == CentralSubView::Module && self.detail_module_id == report.id)
@@ -602,22 +563,6 @@ impl CentralScreen {
         {
             self.module_cursor = pos;
             self.detail_zone = DetailZone::Modules;
-        }
-        let items = collect_pending_items(&report.pending);
-        if !items.is_empty() {
-            let names: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
-            self.notice = Some((true, format!("{} 待审批：{}", report.id, names.join("、"))));
-            self.panel = Some(Panel::Approve {
-                module: report.id,
-                version: report.version,
-                checked: vec![true; items.len()],
-                pending: items,
-                cursor: 0,
-                remote_spec: None,
-                download_info: None,
-                error: None,
-            });
-            return;
         }
         self.panel = None;
         if let Some(err) = report.last_error {

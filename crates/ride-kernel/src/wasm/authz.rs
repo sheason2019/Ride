@@ -19,8 +19,8 @@ use crate::foundation::KernelError;
 use crate::identity::pattern_specificity_key;
 use crate::permission_broker::{DEFAULT_PROMPT_TIMEOUT, PermissionOp, PromptOutcome};
 use crate::permissions::{
-    MAX_CALL_CHAIN_DEPTH, PERMISSIONS_CHANNEL, PermissionDecision, PermissionDefinitionView,
-    RuntimeApprovalDecision, builtin_kernel_definitions, lookup_grant,
+    MAX_CALL_CHAIN_DEPTH, PERMISSIONS_CHANNEL, PERMISSIONS_ENSURE_CHANNEL, PermissionDecision,
+    PermissionDefinitionView, RuntimeApprovalDecision, builtin_kernel_definitions, lookup_grant,
 };
 
 use super::{Bus, ModuleKey, NodeRole, PermissionGrants, RequestNode, RequestOptions};
@@ -275,9 +275,9 @@ impl Bus {
             .map_or(ChannelLocality::Any, |a| a.locality)
     }
 
-    /// Synchronously checks whether `caller` currently holds permission for virtual
-    /// host capability channel `channel` (no prompting).
-    pub fn authorize_virtual_sync(&self, caller: &ModuleKey, channel: &str) -> bool {
+    /// Synchronously checks whether `caller` has a persistent/allow-list/default-allow
+    /// grant for virtual host capability channel `channel` (without consuming one-shot permits).
+    pub(crate) fn authorize_virtual_persisted(&self, caller: &ModuleKey, channel: &str) -> bool {
         if caller.is_host() {
             return true;
         }
@@ -294,6 +294,30 @@ impl Bus {
             return false;
         };
         self.eval_authority_sync(caller.as_str(), &auth, &grants, channel)
+    }
+
+    /// Returns `true` when `caller` is unmounted or has an explicit
+    /// `PermissionDecision::Deny` grant covering virtual capability `channel`.
+    pub(crate) fn is_virtual_explicitly_denied(&self, caller: &ModuleKey, channel: &str) -> bool {
+        if caller.is_host() {
+            return false;
+        }
+        let Some((_, grants)) = self.module_contract_snapshot(caller) else {
+            return true;
+        };
+        matches!(
+            lookup_grant(&grants, channel),
+            Some(PermissionDecision::Deny)
+        )
+    }
+
+    /// Synchronously checks whether `caller` currently holds permission for virtual
+    /// host capability channel `channel` (no prompting).
+    pub fn authorize_virtual_sync(&self, caller: &ModuleKey, channel: &str) -> bool {
+        if self.authorize_virtual_persisted(caller, channel) {
+            return true;
+        }
+        self.take_once_permit(caller.as_str(), channel)
     }
 
     /// Asynchronously authorizes a virtual host capability channel (e.g. `process.spawn`),
@@ -376,7 +400,12 @@ impl Bus {
                     "access to channel `{channel}` was denied for module `{caller}`"
                 )));
             }
-            Some(PermissionDecision::Ask) | None => {}
+            Some(PermissionDecision::Ask) => {
+                return self
+                    .enforce_runtime_prompt(caller, channel, detail, call_chain, timeout)
+                    .await;
+            }
+            None => {}
         }
         if auth.allow_list.iter().any(|id| id == caller.as_str()) {
             return Ok(());
@@ -387,23 +416,43 @@ impl Bus {
                 "channel `{channel}` rejects caller `{caller}`"
             ))),
             DefaultPermission::Approve => {
-                let chain_strings: Vec<String> = if call_chain.is_empty() {
-                    vec![caller.0.clone()]
-                } else {
-                    call_chain.iter().map(|k| k.0.clone()).collect()
-                };
-                let wait = timeout.unwrap_or(DEFAULT_PROMPT_TIMEOUT);
-                self.prompt_runtime_approval(
-                    caller.as_str(),
-                    channel,
-                    Some(channel.to_string()),
-                    detail,
-                    chain_strings,
-                    wait,
-                )
-                .await
+                self.enforce_runtime_prompt(caller, channel, detail, call_chain, timeout)
+                    .await
             }
         }
+    }
+
+    async fn enforce_runtime_prompt(
+        &self,
+        caller: &ModuleKey,
+        channel: &str,
+        detail: Option<String>,
+        call_chain: &[ModuleKey],
+        timeout: Option<Duration>,
+    ) -> Result<(), KernelError> {
+        if self.take_once_permit(caller.as_str(), channel) {
+            return Ok(());
+        }
+        if self.is_module_installing(caller) {
+            return Err(KernelError::Forbidden(format!(
+                "permission `{channel}` requires user approval (deferred during module startup)"
+            )));
+        }
+        let chain_strings: Vec<String> = if call_chain.is_empty() {
+            vec![caller.0.clone()]
+        } else {
+            call_chain.iter().map(|k| k.0.clone()).collect()
+        };
+        let wait = timeout.unwrap_or(DEFAULT_PROMPT_TIMEOUT);
+        self.prompt_runtime_approval(
+            caller.as_str(),
+            channel,
+            Some(channel.to_string()),
+            detail,
+            chain_strings,
+            wait,
+        )
+        .await
     }
 
     fn validate_declared_caller_op(
@@ -414,6 +463,14 @@ impl Bus {
         channel: &str,
         payload: &[u8],
     ) -> Result<(), KernelError> {
+        // Every active module may self-check/ensure its own declared permissions
+        // on `kernel/permissions/ensure` without redundant manifest boilerplate.
+        if action == OperationAction::Send
+            && mode == OperationMode::Request
+            && channel == PERMISSIONS_ENSURE_CHANNEL
+        {
+            return Ok(());
+        }
         let Some(spec) = spec_opt else {
             return Err(KernelError::Forbidden(format!(
                 "module `{caller}` has no `asyncapi` contract declaring `{channel}`"
