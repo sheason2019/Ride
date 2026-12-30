@@ -14,11 +14,10 @@ use crate::error::Failure;
 
 use super::HostState;
 
-pub const RELEASE_REPO: &str = "sheason2019/Ride";
-pub const RELEASE_PAGE_URL: &str = "https://github.com/sheason2019/Ride/releases";
-const UPDATER_RAW_BASE: &str = "https://raw.githubusercontent.com/sheason2019/Ride/updater";
-const STABLE_RELEASE_LATEST_URL: &str =
-    "https://github.com/sheason2019/Ride/releases/latest/download/latest.json";
+mod discovery;
+
+use discovery::{release_page_url, release_page_url_for_version, resolve_manifest_url};
+
 pub const ANDROID_TARGET_KEY: &str = "android-aarch64";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 #[cfg(any(desktop, target_os = "android"))]
@@ -59,28 +58,9 @@ pub fn resolve_update_channel(
         .unwrap_or_else(|| UpdateChannel::default_for_version(current_version))
 }
 
-pub fn manifest_urls(channel: UpdateChannel) -> Vec<String> {
-    match channel {
-        UpdateChannel::Stable => vec![
-            format!("{UPDATER_RAW_BASE}/stable.json"),
-            STABLE_RELEASE_LATEST_URL.to_string(),
-        ],
-        UpdateChannel::Beta => vec![format!("{UPDATER_RAW_BASE}/beta.json")],
-    }
-}
-
-pub fn release_page_url_for_version(version: Option<&str>) -> String {
-    match version.map(str::trim).filter(|v| !v.is_empty()) {
-        Some(ver) => format!(
-            "https://github.com/{RELEASE_REPO}/releases/tag/v{}",
-            ver.trim_start_matches('v')
-        ),
-        None => RELEASE_PAGE_URL.to_string(),
-    }
-}
-
 pub fn parse_semver(raw: &str) -> Result<semver::Version, Failure> {
-    let normalized = raw.trim().trim_start_matches('v');
+    let trimmed = raw.trim();
+    let normalized = trimmed.strip_prefix('v').unwrap_or(trimmed);
     semver::Version::parse(normalized)
         .map_err(|err| Failure::invalid(format!("invalid semver `{raw}`: {err}")))
 }
@@ -322,7 +302,7 @@ fn up_to_date_result(channel: UpdateChannel, current_version: &str) -> AppUpdate
         notes: None,
         pub_date: None,
         download_url: None,
-        release_page_url: RELEASE_PAGE_URL.to_string(),
+        release_page_url: release_page_url(),
         can_install_in_app: false,
     }
 }
@@ -392,27 +372,36 @@ async fn flush_peer_async(state: &HostState) {
 }
 
 #[cfg(desktop)]
-fn build_desktop_updater(
+async fn build_desktop_updater(
     app: &AppHandle,
     state: &HostState,
     channel: UpdateChannel,
-) -> Result<tauri_plugin_updater::Updater, Failure> {
+) -> Result<Option<tauri_plugin_updater::Updater>, Failure> {
     use tauri_plugin_updater::UpdaterExt;
 
-    let endpoints = manifest_urls(channel)
-        .into_iter()
-        .map(|raw| url::Url::parse(&raw))
-        .collect::<Result<Vec<_>, _>>()
+    let endpoint_url = match channel {
+        UpdateChannel::Stable => Some(discovery::stable_manifest_url(discovery::repo_base_url())),
+        UpdateChannel::Beta => {
+            let client = build_http_client(Some(REQUEST_TIMEOUT))?;
+            resolve_manifest_url(&client, channel).await?
+        }
+    };
+    let Some(endpoint_url) = endpoint_url else {
+        return Ok(None);
+    };
+
+    let endpoint = url::Url::parse(&endpoint_url)
         .map_err(|err| Failure::internal(format!("invalid updater endpoint URL: {err}")))?;
     let host_state = state.clone();
     app.updater_builder()
-        .endpoints(endpoints)
+        .endpoints(vec![endpoint])
         .map_err(map_desktop_updater_error)?
         .timeout(REQUEST_TIMEOUT)
         .on_before_exit(move || {
             host_state.shutdown_peer();
         })
         .build()
+        .map(Some)
         .map_err(map_desktop_updater_error)
 }
 
@@ -482,7 +471,10 @@ async fn check_desktop_update(
     state: &HostState,
     channel: UpdateChannel,
 ) -> Result<AppUpdateCheckResult, Failure> {
-    let updater = build_desktop_updater(app, state, channel)?;
+    let Some(updater) = build_desktop_updater(app, state, channel).await? else {
+        *state.updater().pending.lock().await = None;
+        return Ok(up_to_date_result(channel, CURRENT_APP_VERSION));
+    };
     match updater.check().await {
         Ok(Some(update)) => {
             let result = check_result_from_desktop_update(channel, &update);
@@ -506,7 +498,7 @@ async fn check_desktop_update(
                 notes: None,
                 pub_date: None,
                 download_url: None,
-                release_page_url: RELEASE_PAGE_URL.to_string(),
+                release_page_url: release_page_url(),
                 can_install_in_app: false,
             })
         }
@@ -532,7 +524,9 @@ async fn install_desktop_update(
     let update = match cached {
         Some(update) => update,
         None => {
-            let updater = build_desktop_updater(app, state, channel)?;
+            let Some(updater) = build_desktop_updater(app, state, channel).await? else {
+                return Ok(AppUpdateInstallResult::UpToDate);
+            };
             match updater.check().await {
                 Ok(Some(update)) => update,
                 Ok(None) | Err(tauri_plugin_updater::Error::ReleaseNotFound) => {
@@ -614,8 +608,7 @@ pub fn build_tls_client_with_der_roots<'a>(
     })
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
-fn build_mobile_http_client(timeout: Option<Duration>) -> Result<reqwest::Client, Failure> {
+fn build_http_client(timeout: Option<Duration>) -> Result<reqwest::Client, Failure> {
     #[cfg(target_os = "android")]
     {
         build_tls_client_with_der_roots(
@@ -643,42 +636,33 @@ fn build_mobile_http_client(timeout: Option<Duration>) -> Result<reqwest::Client
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
 async fn fetch_mobile_manifest(channel: UpdateChannel) -> Result<Option<UpdateManifest>, Failure> {
-    let client = build_mobile_http_client(Some(REQUEST_TIMEOUT))?;
-    let mut last_err: Option<Failure> = None;
-    for endpoint in manifest_urls(channel) {
-        match client.get(&endpoint).send().await {
-            Ok(resp) if resp.status().is_success() => {
-                if resp.status() == reqwest::StatusCode::NO_CONTENT {
-                    return Ok(None);
-                }
-                let text = resp.text().await.map_err(|err| Failure {
-                    code: "update_network".into(),
-                    message: format!("failed to read update manifest: {err}"),
-                    detail: None,
-                })?;
-                return parse_update_manifest(&text).map(Some);
-            }
-            Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => continue,
-            Ok(resp) => {
-                last_err = Some(Failure {
-                    code: "update_network".into(),
-                    message: format!("update endpoint returned HTTP {}", resp.status().as_u16()),
-                    detail: Some(endpoint),
-                });
-            }
-            Err(err) => {
-                last_err = Some(Failure {
-                    code: "update_network".into(),
-                    message: err.to_string(),
-                    detail: Some(endpoint),
-                });
-            }
-        }
+    let client = build_http_client(Some(REQUEST_TIMEOUT))?;
+    let Some(endpoint) = resolve_manifest_url(&client, channel).await? else {
+        return Ok(None);
+    };
+    let resp = client.get(&endpoint).send().await.map_err(|err| Failure {
+        code: "update_network".into(),
+        message: err.to_string(),
+        detail: Some(endpoint.clone()),
+    })?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND
+        || resp.status() == reqwest::StatusCode::NO_CONTENT
+    {
+        return Ok(None);
     }
-    match last_err {
-        Some(err) => Err(err),
-        None => Ok(None),
+    if !resp.status().is_success() {
+        return Err(Failure {
+            code: "update_network".into(),
+            message: format!("update endpoint returned HTTP {}", resp.status().as_u16()),
+            detail: Some(endpoint),
+        });
     }
+    let text = resp.text().await.map_err(|err| Failure {
+        code: "update_network".into(),
+        message: format!("failed to read update manifest: {err}"),
+        detail: None,
+    })?;
+    parse_update_manifest(&text).map(Some)
 }
 
 #[cfg(target_os = "android")]
@@ -754,7 +738,7 @@ async fn install_android_update(
     }
 
     let part_path = target_path.with_extension("apk.part");
-    let client = build_mobile_http_client(None)?;
+    let client = build_http_client(None)?;
     let resp = client
         .get(&pending.url)
         .send()
@@ -948,18 +932,7 @@ mod tests {
         assert!(!is_newer_version("0.1.2-rc.2", "0.1.2-rc.2").unwrap());
         assert!(!is_newer_version("0.1.2-rc.2", "0.1.1").unwrap());
         assert!(!is_newer_version("0.1.2", "0.1.2-rc.9").unwrap());
-    }
-
-    #[test]
-    fn builds_channel_manifest_urls_cleanly() {
-        let stable = manifest_urls(UpdateChannel::Stable);
-        assert_eq!(stable.len(), 2);
-        assert!(stable[0].ends_with("/stable.json"));
-        assert!(stable[1].ends_with("/releases/latest/download/latest.json"));
-
-        let beta = manifest_urls(UpdateChannel::Beta);
-        assert_eq!(beta.len(), 1);
-        assert!(beta[0].ends_with("/beta.json"));
+        assert!(parse_semver("vv0.1.2").is_err());
     }
 
     #[test]
@@ -989,7 +962,7 @@ mod tests {
         assert_eq!(res.version.as_deref(), Some("0.1.2-rc.3"));
         assert_eq!(
             res.release_page_url,
-            "https://github.com/sheason2019/Ride/releases/tag/v0.1.2-rc.3"
+            format!("{}/releases/tag/v0.1.2-rc.3", discovery::repo_base_url())
         );
         let pending = pending.expect("pending android update");
         assert_eq!(pending.sha256, valid_hash);

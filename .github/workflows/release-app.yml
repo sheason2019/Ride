@@ -396,7 +396,7 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Prepare release notes and updater manifests
+      - name: Prepare release notes and updater manifest
         env:
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
           BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
@@ -437,25 +437,13 @@ jobs:
             fi
           } > /tmp/release-notes.md
 
-          rm -rf /tmp/updater-channels
-          mkdir -p /tmp/updater-channels
-          if git ls-remote --exit-code --heads origin updater >/dev/null 2>&1; then
-            git fetch --depth=1 origin updater
-            for f in stable.json beta.json; do
-              if git cat-file -e "FETCH_HEAD:${f}" 2>/dev/null; then
-                git show "FETCH_HEAD:${f}" > "/tmp/updater-channels/${f}"
-              fi
-            done
-          fi
-
           MANIFEST_ARGS=(
             --dist dist
             --tag "$RELEASE_TAG"
-            --repo "${{ github.repository }}"
+            --repo-url "${{ github.server_url }}/${{ github.repository }}"
             --pub-date "$BUILD_TIME"
             --notes-file /tmp/release-notes.md
             --out dist/latest.json
-            --channels-dir /tmp/updater-channels
           )
           if [ "${HAS_SIGNING_KEY}" = "true" ]; then
             MANIFEST_ARGS+=(--require-desktop-signatures)
@@ -499,36 +487,6 @@ jobs:
             fi
             gh release create "$RELEASE_TAG" dist/* "${CREATE_ARGS[@]}"
           fi
-
-      - name: Publish stable/beta updater channel manifests
-        env:
-          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
-        run: |
-          set -euo pipefail
-          if [ -z "$(ls -A /tmp/updater-channels)" ]; then
-            echo "No channel manifests to publish"
-            exit 0
-          fi
-          obj_fmt=$(git rev-parse --show-object-format)
-          rm -rf /tmp/updater-repo
-          mkdir -p /tmp/updater-repo
-          cd /tmp/updater-repo
-          git init --object-format="$obj_fmt" -b updater
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
-          if git ls-remote --exit-code --heads origin updater >/dev/null 2>&1; then
-            git fetch --depth=1 origin updater
-            git checkout -B updater FETCH_HEAD
-          fi
-          cp /tmp/updater-channels/*.json .
-          git add -A
-          if git diff --cached --quiet; then
-            echo "Updater channel manifests unchanged"
-            exit 0
-          fi
-          git commit -m "update manifests for ${RELEASE_TAG}"
-          git push origin HEAD:refs/heads/updater
 
   publish-crates:
     needs: [prepare, publish]
