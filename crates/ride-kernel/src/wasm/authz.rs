@@ -356,6 +356,36 @@ impl Bus {
         auth.default_permission == DefaultPermission::Allow
     }
 
+    fn eval_static_authority(
+        caller: &ModuleKey,
+        auth: &ChannelAuthority,
+        grants: &PermissionGrants,
+        channel: &str,
+    ) -> Result<bool, KernelError> {
+        if auth.provider == caller.as_str() {
+            return Ok(true);
+        }
+        match lookup_grant(grants, channel) {
+            Some(PermissionDecision::Allow) => return Ok(true),
+            Some(PermissionDecision::Deny) => {
+                return Err(KernelError::Forbidden(format!(
+                    "access to channel `{channel}` was denied for module `{caller}`"
+                )));
+            }
+            Some(PermissionDecision::Ask) | None => {}
+        }
+        if auth.allow_list.iter().any(|id| id == caller.as_str()) {
+            return Ok(true);
+        }
+        match auth.default_permission {
+            DefaultPermission::Allow => Ok(true),
+            DefaultPermission::Reject => Err(KernelError::Forbidden(format!(
+                "channel `{channel}` rejects caller `{caller}`"
+            ))),
+            DefaultPermission::Approve => Ok(false),
+        }
+    }
+
     async fn enforce_authority(&self, ctx: AuthCheckCtx<'_>) -> Result<(), KernelError> {
         let AuthCheckCtx {
             caller,
@@ -366,44 +396,24 @@ impl Bus {
             call_chain,
             timeout,
         } = ctx;
-        if auth.provider == caller.as_str() {
+        if Self::eval_static_authority(caller, auth, grants, channel)? {
             return Ok(());
         }
-        match lookup_grant(grants, channel) {
-            Some(PermissionDecision::Allow) => return Ok(()),
-            Some(PermissionDecision::Deny) => {
-                return Err(KernelError::Forbidden(format!(
-                    "access to channel `{channel}` was denied for module `{caller}`"
-                )));
-            }
-            Some(PermissionDecision::Ask) | None => {}
-        }
-        if auth.allow_list.iter().any(|id| id == caller.as_str()) {
-            return Ok(());
-        }
-        match auth.default_permission {
-            DefaultPermission::Allow => Ok(()),
-            DefaultPermission::Reject => Err(KernelError::Forbidden(format!(
-                "channel `{channel}` rejects caller `{caller}`"
-            ))),
-            DefaultPermission::Approve => {
-                let chain_strings: Vec<String> = if call_chain.is_empty() {
-                    vec![caller.0.clone()]
-                } else {
-                    call_chain.iter().map(|k| k.0.clone()).collect()
-                };
-                let wait = timeout.unwrap_or(DEFAULT_PROMPT_TIMEOUT);
-                self.prompt_runtime_approval(
-                    caller.as_str(),
-                    channel,
-                    Some(channel.to_string()),
-                    detail,
-                    chain_strings,
-                    wait,
-                )
-                .await
-            }
-        }
+        let chain_strings: Vec<String> = if call_chain.is_empty() {
+            vec![caller.0.clone()]
+        } else {
+            call_chain.iter().map(|k| k.0.clone()).collect()
+        };
+        let wait = timeout.unwrap_or(DEFAULT_PROMPT_TIMEOUT);
+        self.prompt_runtime_approval(
+            caller.as_str(),
+            channel,
+            Some(channel.to_string()),
+            detail,
+            chain_strings,
+            wait,
+        )
+        .await
     }
 
     fn validate_declared_caller_op(
@@ -596,18 +606,36 @@ impl Bus {
         // Any non-authority receive (publish subscriber or gather contributor) must pass
         // every overlapping authority's ACL (prevents wildcard `svc/**` bypassing `svc/secret`).
         if matching.iter().any(|op| !op.is_authority()) {
-            for auth in self.find_overlapping_authorities(pattern) {
-                self.enforce_authority(AuthCheckCtx {
-                    caller,
-                    auth: &auth,
-                    grants: &grants,
-                    channel: pattern,
-                    detail: None,
-                    call_chain: std::slice::from_ref(caller),
-                    timeout: None,
-                })
+            self.enforce_overlapping_authorities(caller, &grants, pattern)
                 .await?;
+        }
+        Ok(())
+    }
+
+    async fn enforce_overlapping_authorities(
+        &self,
+        caller: &ModuleKey,
+        grants: &PermissionGrants,
+        channel: &str,
+    ) -> Result<(), KernelError> {
+        let authorities = self.find_overlapping_authorities(channel);
+        let mut needs_prompt = Vec::new();
+        for auth in &authorities {
+            if !Self::eval_static_authority(caller, auth, grants, channel)? {
+                needs_prompt.push(auth);
             }
+        }
+        for auth in needs_prompt {
+            self.enforce_authority(AuthCheckCtx {
+                caller,
+                auth,
+                grants,
+                channel,
+                detail: None,
+                call_chain: std::slice::from_ref(caller),
+                timeout: None,
+            })
+            .await?;
         }
         Ok(())
     }
@@ -646,18 +674,8 @@ impl Bus {
             )));
         }
         if action == OperationAction::Receive {
-            for auth in self.find_overlapping_authorities(channel) {
-                self.enforce_authority(AuthCheckCtx {
-                    caller,
-                    auth: &auth,
-                    grants: &grants,
-                    channel,
-                    detail: None,
-                    call_chain: std::slice::from_ref(caller),
-                    timeout: None,
-                })
+            self.enforce_overlapping_authorities(caller, &grants, channel)
                 .await?;
-            }
         }
         Ok(())
     }

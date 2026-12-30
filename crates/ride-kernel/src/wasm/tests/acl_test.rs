@@ -480,14 +480,23 @@ async fn wildcard_subscribe_cannot_bypass_builtin_reject_rules() {
         &[],
     );
     for pat in ["kernel/**", "**", "*/permissions/pending"] {
-        let err = bus
-            .authorize_subscribe(&attacker, pat)
-            .await
-            .expect_err(&format!("pattern `{pat}` must be rejected"));
+        let err = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            bus.authorize_subscribe(&attacker, pat),
+        )
+        .await
+        .expect("wildcard rejection must fail immediately without waiting on approval timeout")
+        .expect_err(&format!("pattern `{pat}` must be rejected"));
         assert!(
-            matches!(err, KernelError::Forbidden { .. }),
-            "expected Forbidden for `{pat}`, got {err:?}"
+            matches!(err, KernelError::Forbidden(_)) && !err.reason().contains("timed out"),
+            "expected immediate Forbidden rejection for `{pat}`, got {err:?}"
         );
+        if pat == "kernel/**" {
+            assert!(
+                err.reason().contains("rejects caller"),
+                "expected deterministic builtin Reject on `{pat}`, got {err:?}"
+            );
+        }
     }
 }
 

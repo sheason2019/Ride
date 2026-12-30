@@ -129,6 +129,12 @@ impl ApprovalBroker {
         bus: &Bus,
         req: PermissionPrompt,
     ) -> Result<RuntimeApprovalDecision, KernelError> {
+        if !bus.is_mounted("host/permissions") {
+            return Err(KernelError::Forbidden(format!(
+                "permission `{}` requires approval, but no approval control plane is mounted",
+                req.permission
+            )));
+        }
         let PermissionPrompt {
             caller,
             permission,
@@ -724,5 +730,34 @@ mod tests {
                 .is_empty(),
             "failed persistence must not mutate live Bus grants"
         );
+    }
+
+    #[tokio::test]
+    async fn prompt_fails_fast_when_no_approval_broker_is_mounted() {
+        let orch = Orchestrator::new();
+        let bus = orch.bus();
+        let broker = bus.approval_broker();
+        let err = tokio::time::timeout(
+            Duration::from_millis(200),
+            broker.prompt(
+                &bus,
+                PermissionPrompt {
+                    caller: "local/caller".into(),
+                    permission: "kernel/config/changed".into(),
+                    channel: Some("kernel/config/changed".into()),
+                    detail: None,
+                    call_chain: vec!["local/caller".into()],
+                    timeout_ms: None,
+                },
+            ),
+        )
+        .await
+        .expect("unmounted approval broker must fail immediately, never wait for prompt timeout")
+        .expect_err("unmounted approval broker must reject prompt");
+        assert!(
+            matches!(err, KernelError::Forbidden(_)),
+            "expected Forbidden, got {err:?}"
+        );
+        assert!(broker.list_pending().is_empty());
     }
 }
