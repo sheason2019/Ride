@@ -200,12 +200,14 @@ pub(crate) mod bus;
 pub(crate) mod dispatch;
 mod host;
 mod inbound;
+pub mod kernel_host;
 pub(crate) mod lifecycle;
 pub mod manifest;
 pub(crate) mod pubsub;
 
 pub(crate) use bus::Lifecycle;
 pub use bus::{Bus, Orchestrator, WeakBus};
+pub use kernel_host::WasmKernelHandle;
 pub use manifest::{
     ModuleContext, ModuleManifest, kernel_protocol_mismatch_warning, module_compatibility_warnings,
     wit_interface_matches,

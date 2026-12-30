@@ -159,6 +159,15 @@ impl WasmRuntime {
         &self.extensions
     }
 
+    pub(crate) fn ensure_epoch_ticker(&self) {
+        self.epoch_ticker.ensure_started(&self.engine);
+    }
+
+    pub(crate) fn compile_bytes(&self, wasm_bytes: &[u8]) -> Result<Component, String> {
+        let key = sha256_hex(wasm_bytes);
+        self.load_or_compile_component(&key, || Ok(wasm_bytes.to_vec()))
+    }
+
     /// Compiles (or reuses) a component and extracts its `module-guest::start`
     /// export plus exported interface names. No Wasm executes here.
     pub fn prepare_module(

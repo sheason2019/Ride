@@ -7,8 +7,8 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use wasmtime::component::Resource;
 
 pub(crate) struct TypedProducer<T> {
-    pub(super) stream: BoxStream<'static, Result<T, KernelError>>,
-    pub(super) on_error: Option<T>,
+    pub(crate) stream: BoxStream<'static, Result<T, KernelError>>,
+    pub(crate) on_error: Option<T>,
 }
 
 impl<D, T: Send + Sync + Unpin + 'static> StreamProducer<D> for TypedProducer<T> {
@@ -39,6 +39,24 @@ impl<D, T: Send + Sync + Unpin + 'static> StreamProducer<D> for TypedProducer<T>
             Poll::Pending if finish => Poll::Ready(Ok(StreamResult::Cancelled)),
             Poll::Pending => Poll::Pending,
         }
+    }
+
+    fn try_into(
+        me: Pin<Box<Self>>,
+        buffer: Self::Buffer,
+        ty: TypeId,
+    ) -> Result<Box<dyn Any>, (Pin<Box<Self>>, Self::Buffer)> {
+        if ty != TypeId::of::<BoxStream<'static, Result<T, KernelError>>>() {
+            return Err((me, buffer));
+        }
+        let inner = Pin::into_inner(me);
+        let stream = match buffer {
+            Some(item) => futures::stream::once(std::future::ready(Ok(item)))
+                .chain(inner.stream)
+                .boxed(),
+            None => inner.stream,
+        };
+        Ok(Box::new(stream))
     }
 }
 
@@ -192,15 +210,27 @@ impl<T: wasmtime::component::Lift + Send + Sync + 'static, S> StreamConsumer<S>
     }
 }
 
-/// Pumps a guest stream into an owned Rust stream.
+/// Pumps a guest stream into an owned Rust stream, taking the zero-copy
+/// `try_into` fast path when the underlying stream is a direct host-to-host
+/// [`TypedProducer`] handoff so drops propagate immediately.
 pub fn pipe_stream<
-    T: wasmtime::component::Lift + Send + Sync + 'static,
+    T: wasmtime::component::Lift + Send + Sync + Unpin + 'static,
     S: 'static,
     D: wasmtime::component::HasData + ?Sized,
 >(
     acc: &Accessor<S, D>,
     reader: StreamReader<T>,
 ) -> Result<BoxStream<'static, T>, KernelError> {
+    let reader = match acc.with(|mut access| {
+        reader.try_into::<BoxStream<'static, Result<T, KernelError>>>(&mut access)
+    }) {
+        Ok(inner) => {
+            return Ok(inner
+                .filter_map(|item| std::future::ready(item.ok()))
+                .boxed());
+        }
+        Err(reader) => reader,
+    };
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     acc.with(|mut access| reader.pipe(&mut access, ChannelConsumer { tx }))
         .map_err(|err| KernelError::internal(err.to_string()))?;

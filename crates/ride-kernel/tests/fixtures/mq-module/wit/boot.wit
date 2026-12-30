@@ -1,0 +1,170 @@
+package ride:kernel-boot@0.1.2;
+
+/// Single isomorphic 4-primitive message queue interface shared by:
+/// - External MQ transport imported by `ride-kernel` (Zenoh / MQTT / broker)
+/// - Local sub-module MQ endpoint imported by `ride-module` (intercepted by Kernel)
+interface mq {
+    record message {
+        topic: string,
+        payload: list<u8>,
+    }
+
+    record liveliness-event {
+        key: string,
+        alive: bool,
+    }
+
+    /// RAII presence handle. Dropping retracts the declared key.
+    resource liveliness-token;
+
+    publish: async func(topic: string, payload: list<u8>) -> result<_, string>;
+    subscribe: async func(pattern: string) -> result<stream<message>, string>;
+    declare-liveliness: async func(key: string) -> result<liveliness-token, string>;
+    subscribe-liveliness: async func(
+        pattern: string,
+        history: bool,
+    ) -> result<stream<liveliness-event>, string>;
+    is-closed: func() -> bool;
+}
+
+/// Pure host OS & per-instance resource monitoring primitives.
+interface host-monitor {
+    record sys-info {
+        os: string,
+        arch: string,
+        cwd: string,
+        machine-code: string,
+    }
+
+    record process-metrics {
+        memory-bytes: u64,
+        cpu-time-us: u64,
+    }
+
+    record instance-metrics {
+        memory-bytes: u64,
+        memory-peak-bytes: u64,
+        cpu-time-us: u64,
+    }
+
+    sys: func() -> sys-info;
+    host-metrics: func() -> process-metrics;
+}
+
+/// Pure POSIX-like WASM scheduler primitives exposed to `ride-kernel`.
+///
+/// Compilation caching, epoch/fuel preemption, and runtime internals stay
+/// completely opaque inside the native host. Module readiness, subscriptions,
+/// RPC framing, and graceful teardown run strictly over MQ.
+interface host-wasm {
+    use host-monitor.{instance-metrics};
+
+    record preopen {
+        host-path: string,
+        guest-path: string,
+        read-only: bool,
+    }
+
+    record spawn-config {
+        /// Unforgeable Kernel-assigned ID stamped onto all MQ calls from this instance.
+        instance-id: u64,
+        preopens: list<preopen>,
+        env: list<tuple<string, string>>,
+        memory-limit-bytes: u64,
+    }
+
+    /// Running local WASM instance handle. Dropping terminates and reclaims it.
+    resource instance {
+        wait-exit: async func() -> result<_, string>;
+        metrics: func() -> instance-metrics;
+    }
+
+    spawn: async func(wasm: list<u8>, config: spawn-config) -> result<instance, string>;
+}
+
+/// Host child-process primitive exposed ONLY to `ride-kernel`, never to sub-modules.
+/// Sub-modules request process execution over MQ so Kernel enforces ACL first.
+interface host-process {
+    record spawn-request {
+        command: string,
+        args: list<string>,
+        env: list<tuple<string, string>>,
+        cwd: option<string>,
+    }
+
+    variant process-event {
+        stdout(string),
+        stderr(string),
+        exit(s32),
+    }
+
+    spawn: async func(
+        req: spawn-request,
+        stdin: option<stream<string>>,
+    ) -> result<stream<process-event>, string>;
+}
+
+/// Kernel MQ hub/interceptor exported to the native host.
+/// `instance-id == 0` identifies the trusted native Shell; `instance-id >= 1`
+/// identifies a local sub-module spawned via `host-wasm`.
+interface mq-interceptor {
+    use mq.{message, liveliness-event};
+
+    publish: async func(instance-id: u64, topic: string, payload: list<u8>) -> result<_, string>;
+    subscribe: async func(instance-id: u64, pattern: string) -> result<stream<message>, string>;
+    declare-liveliness: async func(instance-id: u64, key: string) -> result<u64, string>;
+    drop-liveliness: async func(instance-id: u64, token-id: u64);
+    subscribe-liveliness: async func(
+        instance-id: u64,
+        pattern: string,
+        history: bool,
+    ) -> result<stream<liveliness-event>, string>;
+}
+
+/// Kernel HTTP hub/interceptor exported to the native HTTP listener.
+interface http-interceptor {
+    record http-request {
+        method: string,
+        path: string,
+        headers: list<tuple<string, string>>,
+        body: list<u8>,
+    }
+
+    record http-response {
+        status: u16,
+        headers: list<tuple<string, string>>,
+        body: list<u8>,
+    }
+
+    handle: async func(req: http-request) -> http-response;
+}
+
+/// Minimal lifecycle entry points for booting and stopping `ride-kernel.wasm`.
+interface kernel-boot {
+    boot: async func(config-json: list<u8>) -> result<_, string>;
+    shutdown: async func();
+}
+
+/// Minimal sub-module entry point.
+interface module-entry {
+    run: async func() -> result<_, string>;
+}
+
+/// `ride-kernel.wasm`: Hub/Interceptor + Module Scheduler.
+world ride-kernel {
+    import mq;
+    import host-monitor;
+    import host-wasm;
+    import host-process;
+
+    export kernel-boot;
+    export mq-interceptor;
+    export http-interceptor;
+}
+
+/// Pure MQ sub-module world: zero legacy Host-mode `bus`, `process`, or `sys`.
+world ride-module {
+    import mq;
+
+    export module-entry;
+}
