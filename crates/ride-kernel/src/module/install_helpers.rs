@@ -595,7 +595,7 @@ pub(super) fn inspect_manifest(
     let manifest =
         ModuleManifest::parse(manifest_json).map_err(|err| format!("module.json: {err}"))?;
     let dirs = ModuleDirs::new(&loader.context.paths, &manifest.id);
-    let existing = ModuleState::load(&dirs.state())?;
+    let existing = ModuleState::load_for_reinstall(&dirs.state())?;
     let permission_grants = grants_for(&manifest, existing.as_ref(), &[], true);
     let mut provisional = ModuleState::new(&manifest.id, &manifest.version);
     provisional.permission_grants = permission_grants;

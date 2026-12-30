@@ -18,23 +18,27 @@ use serde_json::json;
 use tempfile::TempDir;
 
 fn fixture_wasm_bytes() -> Vec<u8> {
-    let dir =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/network-listener");
-    let artifact = dir.join("target/wasm32-wasip3/release/network_listener.wasm");
-    if !artifact.is_file() {
-        let output = std::process::Command::new(env!("CARGO"))
-            .current_dir(&dir)
-            .env("CARGO_TARGET_DIR", dir.join("target"))
-            .args(["build", "--release", "--target", "wasm32-wasip3"])
-            .output()
-            .expect("cargo runs for network-listener");
-        assert!(
-            output.status.success(),
-            "network-listener failed:\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    std::fs::read(&artifact).expect("network_listener.wasm")
+    static WASM: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    WASM.get_or_init(|| {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/network-listener");
+        let artifact = dir.join("target/wasm32-wasip3/release/network_listener.wasm");
+        if !artifact.is_file() {
+            let output = std::process::Command::new(env!("CARGO"))
+                .current_dir(&dir)
+                .env("CARGO_TARGET_DIR", dir.join("target"))
+                .args(["build", "--release", "--target", "wasm32-wasip3"])
+                .output()
+                .expect("cargo runs for network-listener");
+            assert!(
+                output.status.success(),
+                "network-listener failed:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        std::fs::read(&artifact).expect("network_listener.wasm")
+    })
+    .clone()
 }
 
 fn build_peer_module_tar(

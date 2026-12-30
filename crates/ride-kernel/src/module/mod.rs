@@ -511,13 +511,7 @@ fn build_test_fixture_wasm(fixture_dir: &str, artifact_name: &str) -> Vec<u8> {
         let output = std::process::Command::new(env!("CARGO"))
             .current_dir(&dir)
             .env("CARGO_TARGET_DIR", dir.join("target"))
-            .args([
-                "build",
-                "--release",
-                "--target",
-                "wasm32-wasip3",
-                "--offline",
-            ])
+            .args(["build", "--release", "--target", "wasm32-wasip3"])
             .output()
             .unwrap_or_else(|e| panic!("cargo runs for {fixture_dir} fixture: {e}"));
         assert!(

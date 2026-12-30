@@ -10,18 +10,22 @@ use ride_kernel::{
 };
 
 fn hello_fixture_wasm() -> Vec<u8> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello-module");
-    let artifact = dir.join("target/wasm32-wasip3/release/hello_module.wasm");
-    if !artifact.is_file() {
-        let status = std::process::Command::new(env!("CARGO"))
-            .current_dir(&dir)
-            .env("CARGO_TARGET_DIR", dir.join("target"))
-            .args(["build", "--release", "--target", "wasm32-wasip3"])
-            .status()
-            .expect("cargo runs for hello-module");
-        assert!(status.success(), "hello-module failed to build");
-    }
-    std::fs::read(&artifact).unwrap_or_else(|err| panic!("{}: {err}", artifact.display()))
+    static WASM: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    WASM.get_or_init(|| {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello-module");
+        let artifact = dir.join("target/wasm32-wasip3/release/hello_module.wasm");
+        if !artifact.is_file() {
+            let status = std::process::Command::new(env!("CARGO"))
+                .current_dir(&dir)
+                .env("CARGO_TARGET_DIR", dir.join("target"))
+                .args(["build", "--release", "--target", "wasm32-wasip3"])
+                .status()
+                .expect("cargo runs for hello-module");
+            assert!(status.success(), "hello-module failed to build");
+        }
+        std::fs::read(&artifact).unwrap_or_else(|err| panic!("{}: {err}", artifact.display()))
+    })
+    .clone()
 }
 
 fn write_module(dir: &Path, id: &str, virtual_channels: &[&str]) {

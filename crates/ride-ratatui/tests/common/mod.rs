@@ -57,13 +57,7 @@ pub fn fixture_wasm_path() -> PathBuf {
         let output = std::process::Command::new(env!("CARGO"))
             .current_dir(&dir)
             .env("CARGO_TARGET_DIR", dir.join("target"))
-            .args([
-                "build",
-                "--offline",
-                "--release",
-                "--target",
-                "wasm32-wasip3",
-            ])
+            .args(["build", "--release", "--target", "wasm32-wasip3"])
             .output()
             .expect("cargo runs for test-tui-guest");
         assert!(

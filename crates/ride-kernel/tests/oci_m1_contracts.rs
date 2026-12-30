@@ -16,18 +16,22 @@ use ride_kernel::{KernelConfig, KernelRuntime, NodeRole, Orchestrator, RidePaths
 use serde_json::json;
 
 fn hello_fixture_wasm() -> Vec<u8> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello-module");
-    let artifact = dir.join("target/wasm32-wasip3/release/hello_module.wasm");
-    if !artifact.is_file() {
-        let status = std::process::Command::new(env!("CARGO"))
-            .current_dir(&dir)
-            .env("CARGO_TARGET_DIR", dir.join("target"))
-            .args(["build", "--release", "--target", "wasm32-wasip3"])
-            .status()
-            .expect("cargo builds hello-module");
-        assert!(status.success(), "hello-module build failed");
-    }
-    std::fs::read(&artifact).expect("hello_module.wasm is built")
+    static WASM: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    WASM.get_or_init(|| {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello-module");
+        let artifact = dir.join("target/wasm32-wasip3/release/hello_module.wasm");
+        if !artifact.is_file() {
+            let status = std::process::Command::new(env!("CARGO"))
+                .current_dir(&dir)
+                .env("CARGO_TARGET_DIR", dir.join("target"))
+                .args(["build", "--release", "--target", "wasm32-wasip3"])
+                .status()
+                .expect("cargo builds hello-module");
+            assert!(status.success(), "hello-module build failed");
+        }
+        std::fs::read(&artifact).expect("hello_module.wasm is built")
+    })
+    .clone()
 }
 
 #[test]
@@ -118,7 +122,7 @@ async fn zero_wasm_meta_package_installs_lists_toggles_and_removes() {
             "id": "ghcr.io/ride/coding-preset",
             "version": "0.1.0",
             "protocol": PROTOCOL_VERSION,
-            "dependencies": [
+            "packages": [
                 { "package": "ghcr.io/ride/agent", "version": "^0.1", "optional": true }
             ]
         })
@@ -160,11 +164,55 @@ async fn zero_wasm_meta_package_installs_lists_toggles_and_removes() {
     assert!(loader.list_views().unwrap().is_empty());
 }
 
+fn greeter_asyncapi(action: &str) -> serde_json::Value {
+    let mut rpc_ch = json!({ "address": "greeter/api/rpc" });
+    let mut upd_ch = json!({ "address": "greeter/api/updates" });
+    let mut rpc_op = json!({
+        "action": action,
+        "channel": { "$ref": "#/channels/rpc" },
+        "x-mode": "request"
+    });
+    let mut upd_op = json!({
+        "action": action,
+        "channel": { "$ref": "#/channels/updates" },
+        "x-mode": "request_stream"
+    });
+    if action == "receive" {
+        rpc_ch["x-default-permissions"] = json!("allow");
+        upd_ch["x-default-permissions"] = json!("allow");
+    } else {
+        rpc_op["x-optional"] = json!(true);
+        upd_op["x-optional"] = json!(true);
+    }
+    json!({
+        "asyncapi": "3.0.0",
+        "info": { "title": "greeter", "version": "0.1.0" },
+        "channels": {
+            "rpc": rpc_ch,
+            "updates": upd_ch
+        },
+        "operations": {
+            "rpc": rpc_op,
+            "updates": upd_op
+        }
+    })
+}
+
 fn prepare_greeter_module(id: &str, sandbox: &Path, identity: &str) -> Arc<WasmModule> {
     std::fs::create_dir_all(sandbox).unwrap();
     std::fs::write(sandbox.join("identity"), identity).unwrap();
     let runtime = WasmRuntime::new().unwrap();
-    let manifest = ModuleManifest::new(id);
+    let manifest = ModuleManifest::parse(
+        &json!({
+            "id": id,
+            "version": "0.1.0",
+            "protocol": PROTOCOL_VERSION,
+            "wasm": "greeter.wasm",
+            "asyncapi": greeter_asyncapi("receive")
+        })
+        .to_string(),
+    )
+    .expect("greeter manifest");
     let ctx = ModuleContext::new(id, sandbox.to_path_buf(), PermissionGrants::default());
     Arc::new(
         runtime
@@ -187,7 +235,8 @@ async fn direct_module_target_routing_resolves_active_module_and_rejects_missing
             "id": "local/caller",
             "version": "0.1.0",
             "protocol": PROTOCOL_VERSION,
-            "wasm": "caller.wasm"
+            "wasm": "caller.wasm",
+            "asyncapi": greeter_asyncapi("send")
         })
         .to_string(),
     )
@@ -240,7 +289,7 @@ async fn direct_module_target_routing_resolves_active_module_and_rejects_missing
         .request_typed(
             caller.clone(),
             Some("local".to_string()),
-            "local/greeter-one/rpc",
+            "greeter/api/rpc",
             serde_json::to_vec(&json!({ "n": 7 })).unwrap(),
             opts(target.clone()),
             false,
@@ -256,7 +305,7 @@ async fn direct_module_target_routing_resolves_active_module_and_rejects_missing
         .request_stream_typed(
             caller.clone(),
             Some("local".to_string()),
-            "local/greeter-one/updates",
+            "greeter/api/updates",
             Vec::new(),
             opts(target),
             false,
@@ -282,7 +331,7 @@ async fn direct_module_target_routing_resolves_active_module_and_rejects_missing
         .request_typed(
             caller,
             Some("local".to_string()),
-            "local/greeter-missing/rpc",
+            "greeter/api/rpc",
             serde_json::to_vec(&json!({})).unwrap(),
             opts(ride_kernel::ModuleKey::new("local/greeter-missing")),
             false,
