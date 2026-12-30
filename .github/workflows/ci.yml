@@ -1,0 +1,125 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    name: Frontend & Version Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: crates/ride-tauri/ui/pnpm-lock.yaml
+
+      - name: Verify workspace version lockstep
+        run: node scripts/version.mjs check
+
+      - name: Install frontend dependencies
+        run: pnpm --dir crates/ride-tauri/ui install --frozen-lockfile
+
+      - name: Typecheck frontend workspace
+        run: pnpm --dir crates/ride-tauri/ui -r typecheck
+
+      - name: Run @ride/shell tests
+        run: pnpm --dir crates/ride-tauri/ui --filter @ride/shell test
+
+      - name: Run @ride/std-ui tests
+        run: pnpm --dir crates/ride-tauri/ui --filter @ride/std-ui test
+
+      - name: Build @ride/shell and @ride/std-ui
+        run: |
+          pnpm --dir crates/ride-tauri/ui --filter @ride/shell build
+          pnpm --dir crates/ride-tauri/ui --filter @ride/std-ui build
+
+  rust-native:
+    name: Rust Native (fmt, clippy, test)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install Linux Tauri system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            pkg-config
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-wasip3
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ci-rust-native
+
+      - name: Check Rust formatting
+        run: cargo fmt --check
+
+      - name: Run native clippy
+        run: cargo clippy --locked --tests -- -D warnings
+
+      - name: Run native Rust tests
+        run: cargo test --locked
+
+  rust-wasm:
+    name: Rust WASM (clippy)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install Rust toolchain (wasm32-wasip3)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: wasm32-wasip3
+
+      - name: Install WASI SDK 35
+        run: |
+          mkdir -p "$RUNNER_TEMP/wasi-sdk-35"
+          curl -fsSL https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sdk-35.0-x86_64-linux.tar.gz \
+            | tar -xz -C "$RUNNER_TEMP/wasi-sdk-35" --strip-components=1
+          echo "WASI_SDK=$RUNNER_TEMP/wasi-sdk-35" >> "$GITHUB_ENV"
+          echo "WASI_SDK_PATH=$RUNNER_TEMP/wasi-sdk-35" >> "$GITHUB_ENV"
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ci-rust-wasm
+
+      - name: Run WASM clippy
+        run: |
+          cargo clippy --locked \
+            -p ride-std-agent -p ride-std-provider \
+            -p ride-std-peer -p ride-std-chat \
+            -p ride-std-ext-dispatch -p ride-std-ext-subagents \
+            -p ride-std-ext-mcp -p ride-std-ext-time -p ride-std-ext-novel -p ride-std-ext-foundry -p ride-js-runtime \
+            --target wasm32-wasip3 --tests -- -D warnings

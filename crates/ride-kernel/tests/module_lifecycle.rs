@@ -47,41 +47,45 @@ fn fixture_dir() -> std::path::PathBuf {
 /// Unlike the network-listener fixture these tests do not skip: the lifecycle
 /// is this file's whole subject, so a missing toolchain is a failure.
 fn fixture_wasm() -> Vec<u8> {
-    let dir = fixture_dir();
-    let artifact = dir.join("target/wasm32-wasip3/release/lifecycle_module.wasm");
-    let sources = [
-        dir.join("src/lib.rs"),
-        dir.join("wit/world.wit"),
-        dir.join("wit/deps/kernel.wit"),
-        dir.join("Cargo.toml"),
-    ];
-    let stale = match std::fs::metadata(&artifact) {
-        Ok(meta) => {
-            let built = meta.modified().expect("artifact mtime");
-            sources.iter().any(|source| {
-                std::fs::metadata(source)
-                    .and_then(|meta| meta.modified())
-                    .is_ok_and(|edited| edited > built)
-            })
+    static WASM: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    WASM.get_or_init(|| {
+        let dir = fixture_dir();
+        let artifact = dir.join("target/wasm32-wasip3/release/lifecycle_module.wasm");
+        let sources = [
+            dir.join("src/lib.rs"),
+            dir.join("wit/world.wit"),
+            dir.join("wit/deps/kernel.wit"),
+            dir.join("Cargo.toml"),
+        ];
+        let stale = match std::fs::metadata(&artifact) {
+            Ok(meta) => {
+                let built = meta.modified().expect("artifact mtime");
+                sources.iter().any(|source| {
+                    std::fs::metadata(source)
+                        .and_then(|meta| meta.modified())
+                        .is_ok_and(|edited| edited > built)
+                })
+            }
+            Err(_) => true,
+        };
+        if stale {
+            let output = std::process::Command::new(env!("CARGO"))
+                .current_dir(&dir)
+                // Built where it is read: an inherited `CARGO_TARGET_DIR` would
+                // put the artifact somewhere this never looks.
+                .env("CARGO_TARGET_DIR", dir.join("target"))
+                .args(["build", "--release", "--target", "wasm32-wasip3"])
+                .output()
+                .expect("cargo runs for the lifecycle fixture");
+            assert!(
+                output.status.success(),
+                "lifecycle fixture failed to build:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
         }
-        Err(_) => true,
-    };
-    if stale {
-        let output = std::process::Command::new(env!("CARGO"))
-            .current_dir(&dir)
-            // Built where it is read: an inherited `CARGO_TARGET_DIR` would
-            // put the artifact somewhere this never looks.
-            .env("CARGO_TARGET_DIR", dir.join("target"))
-            .args(["build", "--release", "--target", "wasm32-wasip3"])
-            .output()
-            .expect("cargo runs for the lifecycle fixture");
-        assert!(
-            output.status.success(),
-            "lifecycle fixture failed to build:\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    std::fs::read(&artifact).expect("the lifecycle fixture wasm reads")
+        std::fs::read(&artifact).expect("the lifecycle fixture wasm reads")
+    })
+    .clone()
 }
 
 /// One prepared instance of the fixture: `identity` lands in its sandbox so

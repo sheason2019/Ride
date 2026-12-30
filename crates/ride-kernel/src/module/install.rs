@@ -594,7 +594,13 @@ impl ModuleLoader {
             ));
         }
         let dirs = ModuleDirs::new(&self.context.paths, &manifest.id);
-        let existing = ModuleState::load(&dirs.state())?;
+        let existing = match ModuleState::load_for_reinstall(&dirs.state()) {
+            Ok(state) => state,
+            Err(err) => {
+                let _ = std::fs::remove_dir_all(staging);
+                return Err(err);
+            }
+        };
         if preserve_last_good
             && let Some(prev_digest) = existing_oci_digest(existing.as_ref())
             && let ModuleSource::Oci {

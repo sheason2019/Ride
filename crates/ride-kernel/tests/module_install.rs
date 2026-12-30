@@ -40,47 +40,71 @@ const HELLO_ID: &str = "local/hello-module";
 
 /// The fixture's built artifact, compiled on first use when stale or missing.
 fn fixture_wasm() -> Vec<u8> {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello-module");
-    let artifact = dir.join("target/wasm32-wasip3/release/hello_module.wasm");
-    let sources = [
-        dir.join("src/lib.rs"),
-        dir.join("wit/kernel.wit"),
-        dir.join("Cargo.toml"),
-        dir.join("module.json"),
-    ];
-    let stale = match std::fs::metadata(&artifact) {
-        Ok(meta) => {
-            let built = meta.modified().expect("artifact mtime");
-            sources.iter().any(|source| {
-                std::fs::metadata(source)
-                    .and_then(|meta| meta.modified())
-                    .is_ok_and(|edited| edited > built)
-            })
+    static WASM: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    WASM.get_or_init(|| {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello-module");
+        let artifact = dir.join("target/wasm32-wasip3/release/hello_module.wasm");
+        let sources = [
+            dir.join("src/lib.rs"),
+            dir.join("wit/kernel.wit"),
+            dir.join("Cargo.toml"),
+            dir.join("module.json"),
+        ];
+        let stale = match std::fs::metadata(&artifact) {
+            Ok(meta) => {
+                let built = meta.modified().expect("artifact mtime");
+                sources.iter().any(|source| {
+                    std::fs::metadata(source)
+                        .and_then(|meta| meta.modified())
+                        .is_ok_and(|edited| edited > built)
+                })
+            }
+            Err(_) => true,
+        };
+        if stale {
+            let output = std::process::Command::new(env!("CARGO"))
+                .current_dir(&dir)
+                // Built where it is read: an inherited `CARGO_TARGET_DIR` would
+                // put the artifact somewhere this never looks.
+                .env("CARGO_TARGET_DIR", dir.join("target"))
+                .args(["build", "--release", "--target", "wasm32-wasip3"])
+                .output()
+                .expect("cargo runs for the hello-module fixture");
+            assert!(
+                output.status.success(),
+                "hello-module fixture failed to build:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
         }
-        Err(_) => true,
-    };
-    if stale {
-        let output = std::process::Command::new(env!("CARGO"))
-            .current_dir(&dir)
-            // Built where it is read: an inherited `CARGO_TARGET_DIR` would
-            // put the artifact somewhere this never looks.
-            .env("CARGO_TARGET_DIR", dir.join("target"))
-            .args(["build", "--release", "--target", "wasm32-wasip3"])
-            .output()
-            .expect("cargo runs for the hello-module fixture");
-        assert!(
-            output.status.success(),
-            "hello-module fixture failed to build:\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    std::fs::read(&artifact).expect("the hello-module fixture wasm reads")
+        std::fs::read(&artifact).expect("the hello-module fixture wasm reads")
+    })
+    .clone()
 }
 
 /// A manifest for the fixture, with `extra_permissions` declared as virtual channels.
 fn manifest(version: &str, extra_permissions: &[&str]) -> String {
     let mut ch_map = serde_json::Map::new();
     let mut op_map = serde_json::Map::new();
+    ch_map.insert("hello".into(), serde_json::json!({ "address": HELLO }));
+    ch_map.insert("proof".into(), serde_json::json!({ "address": PROOF }));
+    op_map.insert(
+        "recvHello".into(),
+        serde_json::json!({
+            "action": "receive",
+            "channel": { "$ref": "#/channels/hello" },
+            "x-mode": "request",
+        }),
+    );
+    op_map.insert(
+        "sendProof".into(),
+        serde_json::json!({
+            "action": "send",
+            "channel": { "$ref": "#/channels/proof" },
+            "x-mode": "request",
+            "x-optional": true,
+        }),
+    );
     for (i, &ch) in extra_permissions.iter().enumerate() {
         let key = format!("v{i}");
         ch_map.insert(key.clone(), serde_json::json!({ "address": ch }));
@@ -145,11 +169,14 @@ impl Harness {
         ride_kernel::mount_module_loader(&orchestrator, Arc::clone(&loader));
         let bus = orchestrator.bus();
         let proofs = Arc::new(std::sync::Mutex::new(Vec::new()));
-        orchestrator
-            .mount_local(Arc::new(ProofObserver {
-                sink: Arc::clone(&proofs),
-            }))
-            .unwrap();
+        let observer = Arc::new(ProofObserver {
+            sink: Arc::clone(&proofs),
+        });
+        assert!(
+            observer.manifest().compiled_asyncapi().is_some(),
+            "proof observer must compile its AsyncAPI authority contract"
+        );
+        orchestrator.mount_local(observer).unwrap();
         Self {
             home,
             _orchestrator: orchestrator,
@@ -217,6 +244,27 @@ struct ProofObserver {
 impl BusModule for ProofObserver {
     fn manifest(&self) -> ModuleManifest {
         ModuleManifest::new("host/proof-observer")
+            .with_asyncapi(
+                serde_json::from_value(serde_json::json!({
+                    "asyncapi": "3.0.0",
+                    "info": { "title": "proof-observer", "version": "0.1.2" },
+                    "channels": {
+                        "proof": {
+                            "address": PROOF,
+                            "x-default-permissions": "allow",
+                        }
+                    },
+                    "operations": {
+                        "recvProof": {
+                            "action": "receive",
+                            "channel": { "$ref": "#/channels/proof" },
+                            "x-mode": "request",
+                        }
+                    }
+                }))
+                .expect("proof observer asyncapi"),
+            )
+            .expect("compile proof observer asyncapi")
     }
 
     fn subscriptions(&self) -> Vec<String> {
@@ -690,11 +738,9 @@ async fn a_stale_state_file_does_not_block_a_reinstall() {
     let harness = Harness::new();
     let dir = harness.module_dir(HELLO_ID);
     std::fs::create_dir_all(&dir).expect("module dir");
-    std::fs::write(
-        dir.join("state.json"),
-        "{\"format\":3,\"id\":\"local/hello-module\",\"version\":\"0.0.1\"}",
-    )
-    .expect("stale state");
+    ride_kernel::module::ModuleState::new(HELLO_ID, "0.0.1")
+        .save(&dir.join("state.json"))
+        .expect("stale state");
     let report = harness
         .install(&module_tar("0.1.0", &[]), &[])
         .await
@@ -830,7 +876,39 @@ async fn reinstalling_over_outdated_state_format_replaces_record() {
         .await
         .expect("reinstall cleanly replaces outdated state format");
     assert_eq!(report.version, "0.1.0");
+    assert_eq!(
+        harness.state(HELLO_ID).format,
+        ride_kernel::module::STATE_FORMAT
+    );
     hello(&harness.bus).await.expect("fresh install answers");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reinstalling_over_future_state_format_is_refused_and_cleans_staging() {
+    let harness = Harness::new();
+    let dir = harness.module_dir(HELLO_ID);
+    std::fs::create_dir_all(&dir).expect("module dir");
+    std::fs::write(
+        dir.join("state.json"),
+        r#"{"format":99,"id":"local/hello-module","version":"9.0.0"}"#,
+    )
+    .expect("future state");
+    let err = harness
+        .install(&module_tar("0.1.0", &[]), &[])
+        .await
+        .expect_err("reinstall refuses unsupported future state format");
+    assert!(err.contains("incompatible state format 99"), "{err}");
+    assert!(!harness.bus.is_mounted(HELLO_ID));
+    let staging = harness
+        .home
+        .path()
+        .join(".ride/modules/.staging")
+        .join(storage_key(HELLO_ID));
+    assert!(
+        !staging.exists(),
+        "staging dir must be removed after failed install: {}",
+        staging.display()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -847,11 +925,9 @@ async fn a_restart_survives_one_broken_module_and_mounts_the_rest() {
         .join(storage_key("local/broken-one"));
     std::fs::create_dir_all(broken.join("code")).expect("dirs");
     std::fs::write(broken.join("code/module.json"), "{ not json").expect("broken manifest");
-    std::fs::write(
-        broken.join("state.json"),
-        r#"{"format":3,"id":"local/broken-one","version":"0.1.0"}"#,
-    )
-    .expect("record");
+    ride_kernel::module::ModuleState::new("local/broken-one", "0.1.0")
+        .save(&broken.join("state.json"))
+        .expect("record");
 
     let (orchestrator, loader) = reboot(harness.home.path());
     let err = loader
@@ -921,16 +997,11 @@ async fn multiple_modules_keep_mounted_state_across_a_restart() {
 async fn hot_install_skips_recompiling_unchanged_wasm_when_assets_update() {
     let harness = Harness::new();
     let make_tar = |version: &str, wasm_bytes: Vec<u8>, assets_body: &str| {
-        let manifest = serde_json::json!({
-            "id": HELLO_ID,
-            "version": version,
-            "protocol": "0.1.2",
-            "wasm": "hello_module.wasm",
-            "assets": "ui"
-        })
-        .to_string();
+        let mut manifest_val: serde_json::Value =
+            serde_json::from_str(&manifest(version, &[])).expect("manifest json");
+        manifest_val["assets"] = serde_json::json!("ui");
         oci_tar_bytes(
-            &manifest,
+            &manifest_val.to_string(),
             &[
                 wasm_layer("hello_module.wasm", &wasm_bytes),
                 oci_tar::assets_layer("ui", &[("entry.js", assets_body.as_bytes())]),

@@ -99,6 +99,37 @@ impl ModuleState {
         Ok(Some(state))
     }
 
+    /// Loads an existing state record during install/inspection, discarding
+    /// strictly older (`format < STATE_FORMAT`) legacy records so reinstalling
+    /// over an outdated record succeeds while I/O errors, corrupt JSON, and
+    /// future (`format > STATE_FORMAT`) records still fail closed.
+    pub fn load_for_reinstall(path: &Path) -> Result<Option<Self>, String> {
+        let raw = match std::fs::read_to_string(path) {
+            Ok(raw) => raw,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(format!("{}: {err}", path.display())),
+        };
+        let value: serde_json::Value =
+            serde_json::from_str(&raw).map_err(|err| format!("{}: {err}", path.display()))?;
+        if value
+            .get("format")
+            .and_then(serde_json::Value::as_u64)
+            .is_some_and(|fmt| fmt < u64::from(STATE_FORMAT))
+        {
+            return Ok(None);
+        }
+        let state: Self =
+            serde_json::from_value(value).map_err(|err| format!("{}: {err}", path.display()))?;
+        if state.format != STATE_FORMAT {
+            return Err(format!(
+                "{}: incompatible state format {}, expected {STATE_FORMAT} (unsupported future module record)",
+                path.display(),
+                state.format
+            ));
+        }
+        Ok(Some(state))
+    }
+
     pub fn save(&self, path: &Path) -> Result<(), String> {
         let raw = serde_json::to_string_pretty(self).map_err(|err| err.to_string())?;
         let parent = path
@@ -177,6 +208,41 @@ mod tests {
         std::fs::write(&path, r#"{"format":2,"id":"local/x","version":"1"}"#).expect("write");
         let err = ModuleState::load(&path).expect_err("a legacy format is refused");
         assert!(err.contains("state format 2"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_for_reinstall_discards_legacy_and_rejects_future_or_corrupt() {
+        let dir = scratch("reinstall");
+        let path = dir.join("state.json");
+
+        std::fs::write(
+            &path,
+            r#"{"format":1,"id":"local/x","version":"1","approved":["host_fs"]}"#,
+        )
+        .expect("write legacy");
+        assert!(
+            ModuleState::load_for_reinstall(&path)
+                .expect("legacy format resets on reinstall")
+                .is_none()
+        );
+
+        std::fs::write(&path, r#"{"format":99,"id":"local/x","version":"1"}"#)
+            .expect("write future");
+        let err = ModuleState::load_for_reinstall(&path).expect_err("future format refused");
+        assert!(err.contains("state format 99"), "{err}");
+
+        std::fs::write(&path, "{ not json").expect("write corrupt");
+        ModuleState::load_for_reinstall(&path).expect_err("corrupt json refused");
+
+        let current = ModuleState::new("local/x", "1.0.0");
+        current.save(&path).expect("save current");
+        assert_eq!(
+            ModuleState::load_for_reinstall(&path)
+                .expect("current format loads")
+                .as_ref(),
+            Some(&current)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

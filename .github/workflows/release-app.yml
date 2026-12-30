@@ -60,6 +60,7 @@ jobs:
           pnpm --dir crates/ride-tauri/ui install --frozen-lockfile
           pnpm --dir crates/ride-tauri/ui -r typecheck
           pnpm --dir crates/ride-tauri/ui --filter @ride/shell test
+          pnpm --dir crates/ride-tauri/ui --filter @ride/std-ui test
 
   cli:
     needs: prepare

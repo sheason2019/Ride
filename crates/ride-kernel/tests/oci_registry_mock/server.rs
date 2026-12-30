@@ -45,18 +45,23 @@ pub struct ModuleRevision {
 }
 
 fn fixture_wasm() -> Vec<u8> {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello-module");
-    let artifact = dir.join("target/wasm32-wasip3/release/hello_module.wasm");
-    if !artifact.is_file() {
-        let out = std::process::Command::new(env!("CARGO"))
-            .current_dir(&dir)
-            .env("CARGO_TARGET_DIR", dir.join("target"))
-            .args(["build", "--release", "--target", "wasm32-wasip3"])
-            .output()
-            .expect("cargo runs for hello-module");
-        assert!(out.status.success());
-    }
-    std::fs::read(&artifact).expect("read hello_module.wasm")
+    static WASM: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    WASM.get_or_init(|| {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello-module");
+        let artifact = dir.join("target/wasm32-wasip3/release/hello_module.wasm");
+        if !artifact.is_file() {
+            let out = std::process::Command::new(env!("CARGO"))
+                .current_dir(&dir)
+                .env("CARGO_TARGET_DIR", dir.join("target"))
+                .args(["build", "--release", "--target", "wasm32-wasip3"])
+                .output()
+                .expect("cargo runs for hello-module");
+            assert!(out.status.success());
+        }
+        std::fs::read(&artifact).expect("read hello_module.wasm")
+    })
+    .clone()
 }
 
 fn build_assets_tar_gz(js: &[u8]) -> Vec<u8> {

@@ -13,22 +13,27 @@ use ride_kernel::wasm::{ModuleManifest, PROTOCOL_VERSION};
 use ride_kernel::{NodeRole, Orchestrator, RidePaths, WasmRuntime};
 
 fn fixture_wasm() -> Vec<u8> {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello-module");
-    let artifact = dir.join("target/wasm32-wasip3/release/hello_module.wasm");
-    if !artifact.is_file() {
-        let output = std::process::Command::new(env!("CARGO"))
-            .current_dir(&dir)
-            .env("CARGO_TARGET_DIR", dir.join("target"))
-            .args(["build", "--release", "--target", "wasm32-wasip3"])
-            .output()
-            .expect("cargo runs for hello-module");
-        assert!(
-            output.status.success(),
-            "hello-module failed:\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    std::fs::read(&artifact).expect("hello_module.wasm")
+    static WASM: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    WASM.get_or_init(|| {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello-module");
+        let artifact = dir.join("target/wasm32-wasip3/release/hello_module.wasm");
+        if !artifact.is_file() {
+            let output = std::process::Command::new(env!("CARGO"))
+                .current_dir(&dir)
+                .env("CARGO_TARGET_DIR", dir.join("target"))
+                .args(["build", "--release", "--target", "wasm32-wasip3"])
+                .output()
+                .expect("cargo runs for hello-module");
+            assert!(
+                output.status.success(),
+                "hello-module failed:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        std::fs::read(&artifact).expect("hello_module.wasm")
+    })
+    .clone()
 }
 
 #[test]
