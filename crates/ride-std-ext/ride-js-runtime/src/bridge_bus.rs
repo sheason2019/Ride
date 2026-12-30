@@ -11,8 +11,7 @@ use crate::handles::{
     mark_ready_if_needed, ok_json, with_slab,
 };
 use crate::ride::kernel::bus::{
-    self, CongestionControl, GatherOptions, GatherScope, Priority, PublishOptions, PublishTarget,
-    RequestNode, RequestOptions,
+    self, GatherOptions, GatherScope, PublishOptions, PublishTarget, RequestNode, RequestOptions,
 };
 use crate::ride::kernel::sys::NodeRole;
 use crate::wasi::clocks::monotonic_clock;
@@ -34,9 +33,6 @@ struct JsPublishOptions {
     target: Option<String>,
     peer: Option<String>,
     ordering_key: Option<String>,
-    congestion: Option<String>,
-    priority: Option<String>,
-    express: bool,
     trace_id: Option<u64>,
 }
 
@@ -87,25 +83,9 @@ fn parse_publish_opts(raw: &str) -> Result<PublishOptions, String> {
         ),
         _ => PublishTarget::Broadcast,
     };
-    let congestion = match o.congestion.as_deref() {
-        Some("block") => CongestionControl::Block,
-        _ => CongestionControl::Drop,
-    };
-    let priority = match o.priority.as_deref() {
-        Some("real_time") | Some("real-time") => Priority::RealTime,
-        Some("interactive_high") | Some("interactive-high") => Priority::InteractiveHigh,
-        Some("interactive_low") | Some("interactive-low") => Priority::InteractiveLow,
-        Some("data_high") | Some("data-high") => Priority::DataHigh,
-        Some("data_low") | Some("data-low") => Priority::DataLow,
-        Some("background") => Priority::Background,
-        _ => Priority::Data,
-    };
     Ok(PublishOptions {
         target,
         ordering_key: o.ordering_key,
-        congestion,
-        priority,
-        express: o.express,
         trace_id: o.trace_id,
     })
 }

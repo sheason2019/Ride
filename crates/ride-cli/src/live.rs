@@ -4,12 +4,12 @@ use std::path::Path;
 use std::time::Duration;
 
 use ride_kernel::module::snapshot_watch_tree;
-use ride_kernel::{RidePaths, ZenohRpc};
+use ride_kernel::{MqClient, RidePaths};
 
 use crate::module::{print_report, push_local_module};
 
 pub async fn dev_push_loop(
-    peer: &ZenohRpc,
+    peer: &MqClient,
     paths: &RidePaths,
     source: &str,
     approve: &[String],

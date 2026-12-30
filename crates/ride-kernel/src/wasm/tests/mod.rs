@@ -97,6 +97,8 @@ fn wit_protocol_is_purely_typed_without_shell_bloat() {
     assert!(!wit_def.contains("interface ui"));
     assert!(!wit_def.contains("interface client"));
     assert!(!wit_def.contains("interface workspace"));
+    assert!(!wit_def.contains("congestion-control"));
+    assert!(!wit_def.contains("Zenoh"));
 }
 
 #[test]

@@ -1,5 +1,5 @@
 //! Central conversation catch-up (`#events/catchup`), paging (`#events/page`),
-//! and per-doc live delta publishing (`#events/live/<agent_id>`) over Zenoh pub/sub.
+//! and per-doc live delta publishing (`#events/live/<agent_id>`) over MQ pub/sub.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,7 +13,7 @@ use super::wire::{
     SNAPSHOT_WINDOW,
 };
 use crate::contract::PromptDelta;
-use crate::ride::kernel::bus::{self, CongestionControl, Priority, PublishOptions, PublishTarget};
+use crate::ride::kernel::bus::{self, PublishOptions, PublishTarget};
 
 const MAX_FETCH_LIMIT: u32 = 500;
 const PUSH_WINDOW: Duration = Duration::from_millis(16);
@@ -130,7 +130,7 @@ fn push_coalesced(queue: &mut Vec<LiveAgentFrame>, frame: LiveAgentFrame) {
     queue.push(frame);
 }
 
-/// Spawns one live delta publisher per open `HeldDoc`. Zenoh's router filters
+/// Spawns one live delta publisher per open `HeldDoc`. The MQ broker filters
 /// frames when no peer subscribes to `#events/live/<agent_id>`.
 pub(crate) fn spawn_doc_publisher(agent_id: String, held: Arc<HeldDoc>) {
     let channel = live_channel(&agent_id);
@@ -174,9 +174,6 @@ pub(crate) fn spawn_doc_publisher(agent_id: String, held: Arc<HeldDoc>) {
                                 PublishOptions {
                                     target: PublishTarget::Broadcast,
                                     ordering_key: Some(agent_id.clone()),
-                                    congestion: CongestionControl::Block,
-                                    priority: Priority::InteractiveHigh,
-                                    express: true,
                                     trace_id: None,
                                 },
                             )
@@ -222,9 +219,6 @@ pub(crate) fn spawn_doc_publisher(agent_id: String, held: Arc<HeldDoc>) {
                         PublishOptions {
                             target: PublishTarget::Broadcast,
                             ordering_key: Some(agent_id.clone()),
-                            congestion: CongestionControl::Block,
-                            priority: Priority::InteractiveHigh,
-                            express: true,
                             trace_id: None,
                         },
                     )

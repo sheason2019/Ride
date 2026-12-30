@@ -14,8 +14,8 @@ use serde_json::Value;
 const DISPATCH_TIMEOUT_MS: u64 = 300_000;
 const TOOL_OUTPUT_CHANNEL: &str = crate::contract::channels::AGENT_EXT_TOOL_OUTPUT;
 
-/// Dispatches `request` to `peer` using a single Zenoh multi-reply streaming
-/// query (`bus::request_stream`). Live `ToolOutputEvent` chunks arrive in-band
+/// Dispatches `request` to `peer` using a single streaming RPC
+/// (`bus::request_stream`). Live `ToolOutputEvent` chunks arrive in-band
 /// and the stream closes on `Done { response }`, error, or peer disconnect.
 pub(crate) async fn dispatch(
     peer: &str,

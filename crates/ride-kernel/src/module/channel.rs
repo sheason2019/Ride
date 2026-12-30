@@ -1,4 +1,4 @@
-//! Host-owned package management RPC over the kernel Zenoh bus
+//! Host-owned package management RPC over the kernel message bus
 //! (`host/kernel#modules`).
 
 use std::sync::Arc;
@@ -7,18 +7,14 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, watch};
-use zenoh::pubsub::Subscriber;
-use zenoh::sample::Locality;
 
 use crate::identity::parse_channel_pattern;
 use crate::module::{
     BatchInstallReport, CandidateCatalogSnapshot, CandidateSourceView, GcReport,
     MAX_MODULE_ARTIFACT_BYTES, ModuleReport, ModuleView, PeerModuleManifest, RemoteModulePreview,
 };
-use crate::wasm::{
-    Bus, KernelError, ModuleKey, RequestNode, RequestOptions, ZenohGuard, run_zenoh_sync,
-};
-use crate::zenoh_proto::{WirePubMeta, bus_pub_key};
+use crate::wasm::bus::HostPublishGuard;
+use crate::wasm::{Bus, KernelError, ModuleKey, RequestNode, RequestOptions};
 
 pub const MODULES_CHANNEL: &str = "kernel/modules";
 pub const MODULES_INSTALL_CHANNEL: &str = "kernel/modules/install";
@@ -180,50 +176,31 @@ pub struct ModuleChangeNotice {
 pub(crate) struct ModuleChannelState {
     modules: watch::Sender<Option<Vec<ModuleView>>>,
     changes: broadcast::Sender<ModuleChangeNotice>,
-    _sub: Option<ZenohGuard<Subscriber<()>>>,
+    _sub: HostPublishGuard,
 }
 
 impl ModuleChannelState {
     pub(crate) fn new(bus: &Bus) -> Self {
         let (modules, _) = watch::channel(None);
         let (changes, _) = broadcast::channel(64);
-        let sub = bus_pub_key(MODULES_CHANNEL).ok().and_then(|key| {
-            let session = bus.session().clone();
-            let allowed_origin = match bus.role() {
-                crate::wasm::NodeRole::Central => Locality::SessionLocal,
-                crate::wasm::NodeRole::Peer => Locality::Any,
-            };
-            let modules_tx = modules.clone();
-            let changes_tx = changes.clone();
-            run_zenoh_sync(async move {
-                session
-                    .declare_subscriber(&key)
-                    .allowed_origin(allowed_origin)
-                    .callback(move |sample| {
-                        let Some(att) = sample.attachment() else {
-                            return;
-                        };
-                        let Ok(meta) = serde_json::from_slice::<WirePubMeta>(&att.to_bytes())
-                        else {
-                            return;
-                        };
-                        if !ModuleKey::new(&meta.caller).is_host() {
-                            return;
-                        }
-                        let Ok(notice) = serde_json::from_slice::<ModuleChangeNotice>(
-                            &sample.payload().to_bytes(),
-                        ) else {
-                            return;
-                        };
-                        let next_modules = notice.modules.clone();
-                        let _ = changes_tx.send(notice);
-                        modules_tx.send_replace(Some(next_modules));
-                    })
-                    .await
-                    .ok()
-                    .map(ZenohGuard::new)
-            })
-        });
+        let accept_remote = matches!(bus.role(), crate::wasm::NodeRole::Peer);
+        let modules_tx = modules.clone();
+        let changes_tx = changes.clone();
+        let sub = bus.subscribe_host_publish(
+            MODULES_CHANNEL,
+            accept_remote,
+            Arc::new(move |meta, payload| {
+                if !meta.caller.is_host() {
+                    return;
+                }
+                let Ok(notice) = serde_json::from_slice::<ModuleChangeNotice>(payload) else {
+                    return;
+                };
+                let next_modules = notice.modules.clone();
+                let _ = changes_tx.send(notice);
+                modules_tx.send_replace(Some(next_modules));
+            }),
+        );
         Self {
             modules,
             changes,
@@ -286,7 +263,7 @@ impl ModuleChannel {
 }
 
 /// Shared typed RPC facade for `host/kernel#modules`, reused by both
-/// `ModuleChannel` (peer bus) and `ZenohRpc` (CLI one-shot peer).
+/// `ModuleChannel` (peer bus) and `MqClient` (CLI one-shot peer).
 pub trait ModuleRpcExt {
     fn call_module_raw(
         &self,
@@ -820,11 +797,7 @@ async fn broadcast_changed(bus: &crate::wasm::Bus, generation: u64, changed_modu
             None,
             MODULES_CHANNEL,
             bytes,
-            crate::wasm::PublishOptions {
-                congestion: crate::wasm::BusCongestion::Block,
-                priority: crate::wasm::BusPriority::InteractiveHigh,
-                ..Default::default()
-            },
+            crate::wasm::PublishOptions::default(),
         )
         .await;
 }
@@ -981,13 +954,13 @@ fn check_guest_module_policy(
     }
 }
 
-impl ModuleRpcExt for crate::zenoh_net::ZenohRpc {
+impl ModuleRpcExt for crate::mq::MqClient {
     async fn call_module_raw(
         &self,
         channel: &str,
         payload: Vec<u8>,
     ) -> Result<Vec<u8>, KernelError> {
-        self.request(channel, payload, crate::zenoh_net::rpc::RPC_TIMEOUT)
+        self.request(channel, payload, crate::mq::client::RPC_TIMEOUT)
             .await
     }
 }
