@@ -186,10 +186,6 @@ export interface ModuleResourceStats {
   active_subscriptions: number;
   http_in_requests: number;
   http_out_requests: number;
-  sqlite_open_conns: number;
-  sqlite_queries: number;
-  sqlite_time_us: number;
-  sqlite_cache_bytes: number;
   process_spawns: number;
   process_active: number;
   process_stdio_bytes: number;

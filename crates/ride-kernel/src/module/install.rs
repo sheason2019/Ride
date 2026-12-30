@@ -670,23 +670,22 @@ impl ModuleLoader {
             }
         }
 
-        let staged_vec: Vec<Arc<dyn crate::wasm::BusModule>> = if deps_ready_now {
-            prepared_fp
-                .as_ref()
-                .map(|(m, _)| vec![Arc::clone(m)])
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        let probe = match self.probe_batch(bus, staged_vec).await {
-            Ok(probe) => probe,
-            Err(err) => {
+        let was_mounted = bus.is_mounted(&manifest.id);
+        let mut activated = false;
+        if deps_ready_now && let Some((prepared, _)) = &prepared_fp {
+            let res = if was_mounted {
+                bus.swap(&manifest.id, Arc::clone(prepared)).await
+            } else {
+                bus.mount(Arc::clone(prepared)).await.map(|_| ())
+            };
+            if let Err(err) = res {
                 let _ = std::fs::remove_dir_all(staging);
                 return Err(err);
             }
-        };
+            activated = true;
+        }
 
-        let mut state = self.commit(
+        if let Err(err) = self.commit(
             manifest,
             &dirs,
             CommitState {
@@ -696,50 +695,53 @@ impl ModuleLoader {
                 explicit: explicit_flag,
                 source,
             },
-        )?;
+        ) {
+            if activated {
+                self.rollback_failed_commit(
+                    bus,
+                    &manifest.id,
+                    &dirs,
+                    was_mounted,
+                    existing.as_ref(),
+                )
+                .await;
+            }
+            return Err(err);
+        }
 
         if !active || !deps_ready_now || manifest.wasm.is_none() {
             let _ = unmount_module_id(bus, &manifest.id).await;
             self.clear_module_fingerprint(&manifest.id);
+        } else if let Some((_, fp)) = prepared_fp
+            && bus.is_mounted(&manifest.id)
+        {
+            self.record_mounted_fingerprint(&manifest.id, fp);
         }
 
-        match self.mount_probed_batch(bus, probe).await {
-            Ok(()) => {
-                if deps_ready_now
-                    && let Some((_, fp)) = prepared_fp
-                    && bus.is_mounted(&manifest.id)
-                {
-                    self.record_mounted_fingerprint(&manifest.id, fp);
-                }
-                state.last_error = None;
-                state.save(&dirs.state())?;
-                Ok(self.report(manifest, active && deps_ready_now, pending, Vec::new()))
-            }
-            Err(err) => {
-                let _ = unmount_module_id(bus, &manifest.id).await;
-                self.clear_module_fingerprint(&manifest.id);
-                state.last_error = Some(err.clone());
-                state.save(&dirs.state())?;
-                self.bump_generation();
-                Err(err)
-            }
-        }
+        Ok(self.report(manifest, active && deps_ready_now, pending, Vec::new()))
     }
 
-    pub(super) async fn probe_batch(
+    async fn rollback_failed_commit(
         &self,
         bus: &crate::wasm::Bus,
-        modules: Vec<Arc<dyn crate::wasm::BusModule>>,
-    ) -> Result<Vec<Arc<dyn crate::wasm::BusModule>>, String> {
-        for (probed, module) in modules.iter().enumerate() {
-            if let Err(err) = bus.probe(module).await {
-                for done in &modules[..probed] {
-                    let _ = done.teardown().await;
-                }
-                return Err(err);
-            }
+        id: &str,
+        dirs: &ModuleDirs,
+        was_mounted: bool,
+        existing: Option<&ModuleState>,
+    ) {
+        if let Err(unmount_err) = unmount_module_id(bus, id).await {
+            eprintln!("module `{id}` rollback unmount after commit failure failed: {unmount_err}");
         }
-        Ok(modules)
+        self.clear_module_fingerprint(id);
+        if was_mounted
+            && let Some(prev_state) = existing
+            && let Ok(prev_manifest) = self.installed_manifest(dirs)
+            && let Ok(Some((prev_mod, _))) =
+                self.prepare_one_module(&dirs.code(), &prev_manifest, &prev_state.permission_grants)
+            && let Err(restore_err) = bus.mount(prev_mod).await
+        {
+            eprintln!("module `{id}` restore after commit failure failed: {restore_err}");
+        }
     }
 
     fn commit(
@@ -784,22 +786,6 @@ impl ModuleLoader {
         }
         state.save(&dirs.state())?;
         Ok(state)
-    }
-
-    pub(super) async fn mount_probed_batch(
-        &self,
-        bus: &crate::wasm::Bus,
-        modules: Vec<Arc<dyn crate::wasm::BusModule>>,
-    ) -> Result<(), String> {
-        for module in modules {
-            let id = module.manifest().id;
-            if bus.is_mounted(&id) {
-                bus.swap_probed(&id, Arc::clone(&module)).await?;
-            } else {
-                bus.mount_probed(module).await?;
-            }
-        }
-        Ok(())
     }
 
     pub(super) fn report(

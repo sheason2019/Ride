@@ -734,7 +734,7 @@ export function ResourceMonitorView({
                   label={t('resourceDisk')}
                   value={formatBytes(displayedTotals.diskBytes)}
                   sublabel={formatCjkSpacing(
-                    `SQLite ${displayedTotals.sqliteOpenConns}c · ${displayedTotals.sqliteQueries}q · HTTP ${displayedTotals.httpRequests} · ${t('resourceProcessesShort')} ${displayedTotals.processActive}/${displayedTotals.processSpawns}`,
+                    `HTTP ${displayedTotals.httpRequests} · ${t('resourceProcessesShort')} ${displayedTotals.processActive}/${displayedTotals.processSpawns}`,
                   )}
                   hoveredBadge={splitByModule ? hoveredModuleInfo?.disk : null}
                   chart={

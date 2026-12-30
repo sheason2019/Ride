@@ -872,6 +872,7 @@ describe('WinUI single-window titlebar tabs on desktop', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('module-detail-view')).toBeInTheDocument();
+      expect(screen.queryByTestId('central-detail-view')).not.toBeInTheDocument();
       expect(screen.getByTestId('desktop-tab-central')).toHaveAttribute('aria-selected', 'true');
     });
 

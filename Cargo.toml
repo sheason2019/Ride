@@ -151,6 +151,9 @@ opt-level = "s"
 [profile.release.package.rquickjs-sys]
 opt-level = "s"
 
+[profile.release.package.libsqlite3-sys]
+opt-level = "s"
+
 [profile.release.package.ride-js-runtime]
 opt-level = "s"
 

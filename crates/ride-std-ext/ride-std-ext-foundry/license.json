@@ -20,6 +20,12 @@
       "repository": "https://github.com/DelSkayn/rquickjs"
     },
     {
+      "name": "rusqlite",
+      "license": "MIT",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/rusqlite/rusqlite"
+    },
+    {
       "name": "serde",
       "license": "MIT OR Apache-2.0",
       "ecosystem": "cargo",

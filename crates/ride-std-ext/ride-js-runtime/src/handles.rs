@@ -24,9 +24,9 @@ use wit_bindgen::rt::async_support::{StreamReader, StreamWriter};
 
 use crate::ride::kernel::bus::{Delivery, LivelinessEvent, LivelinessToken, ModuleContext};
 use crate::ride::kernel::process::ProcessEvent;
-use crate::ride::kernel::sqlite::Connection as SqliteConn;
 use crate::ride::ratatui::dom::{Node as TuiNode, Surface as TuiSurface};
 use crate::ride::ratatui::types::UiEvent as TuiUiEvent;
+use rusqlite::Connection as SqliteConn;
 
 /// Byte vector marshaled to/from JS `Uint8Array` (also accepts `ArrayBuffer`).
 #[derive(Debug, Clone, Default)]
@@ -145,6 +145,11 @@ impl<'js> IntoJs<'js> for FetchReply {
     }
 }
 
+pub struct SqliteHandle {
+    pub conn: SqliteConn,
+    pub path: Option<std::path::PathBuf>,
+}
+
 #[derive(Default)]
 pub struct Slab {
     next_id: u64,
@@ -156,7 +161,7 @@ pub struct Slab {
     pub chunk_streams: HashMap<u64, StreamReader<Result<Vec<u8>, String>>>,
     pub liveliness_tokens: HashMap<u64, LivelinessToken>,
     pub liveliness_streams: HashMap<u64, StreamReader<LivelinessEvent>>,
-    pub sqlite_conns: HashMap<u64, SqliteConn>,
+    pub sqlite_conns: HashMap<u64, SqliteHandle>,
     pub process_events: HashMap<u64, StreamReader<ProcessEvent>>,
     pub process_stdins: HashMap<u64, StreamWriter<String>>,
     pub tui_route_streams: HashMap<u64, StreamReader<TuiSurface>>,
@@ -169,6 +174,12 @@ impl Slab {
     pub fn alloc(&mut self) -> u64 {
         self.next_id = self.next_id.wrapping_add(1).max(1);
         self.next_id
+    }
+
+    pub fn sqlite_path_in_use(&self, path: &Path) -> bool {
+        self.sqlite_conns
+            .values()
+            .any(|handle| handle.path.as_deref() == Some(path))
     }
 }
 

@@ -56,7 +56,7 @@ node scripts/package-ride-std.mjs --module all --format oci --tag dev
 | 用途 | 依赖 | 检查 |
 |---|---|---|
 | 全部 | Rust + `wasm32-wasip3` target | `cargo --version`、`rustup target list --installed`（缺则 `rustup target add wasm32-wasip3`） |
-| `ride-js-runtime` / `ride-std-ext-foundry`（`rquickjs-sys`） | `wasi-sdk-35+`（原生支持 `wasm32-wasip3` 协同线程 ABI） | 解压至 `target/wasi-sdk-35` 或导出 `WASI_SDK`；检查 `$WASI_SDK/bin/clang --version`（Clang 23+） |
+| `ride-std-agent` / `ride-std-peer` / `ride-js-runtime` / `ride-std-ext-foundry`（`libsqlite3-sys`、`rquickjs-sys`） | `wasi-sdk-35+`（原生支持 `wasm32-wasip3` 协同线程 ABI） | 解压至 `target/wasi-sdk-35` 或同时导出 `WASI_SDK` 与 `WASI_SDK_PATH`；检查 `$WASI_SDK/bin/clang --version`（Clang 23+） |
 | 全部 | Node.js 20+（打包 `ride-std`；桌面/移动端 GUI 另需 `pnpm` 9+） | `node -v`、`pnpm -v` |
 | 跑库的 wasm 单元测试（§4.1，可选） | `wasmtime` 命令行，与内核用的 wasmtime 同一版本（现为 52.0.1） | `wasmtime --version`；缺则从 wasmtime 的 GitHub release 取同版本的预编译包，放进 PATH |
 | Linux GUI 系统库 | WebKitGTK 4.1 & libappindicator | `pkg-config --modversion webkit2gtk-4.1` |

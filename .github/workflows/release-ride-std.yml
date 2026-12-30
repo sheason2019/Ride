@@ -69,6 +69,7 @@ jobs:
           curl -fsSL https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sdk-35.0-x86_64-linux.tar.gz \
             | tar -xz -C "$RUNNER_TEMP/wasi-sdk-35" --strip-components=1
           echo "WASI_SDK=$RUNNER_TEMP/wasi-sdk-35" >> "$GITHUB_ENV"
+          echo "WASI_SDK_PATH=$RUNNER_TEMP/wasi-sdk-35" >> "$GITHUB_ENV"
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2

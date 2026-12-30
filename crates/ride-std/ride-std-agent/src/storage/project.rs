@@ -1,7 +1,6 @@
 //! Central event projection onto `ConversationStore`.
 
 use super::conversation::{ConversationStore, is_visible_row};
-use super::db::SqlVal;
 use super::types::{AgentEvent, NoticeAppendedEvent, Record, RecordCutEvent, State, Status};
 use crate::contract::{
     ContentBlock, ImageSource, Prompt as CorePrompt, PromptDelta, Role, ToolResult,
@@ -37,19 +36,10 @@ impl ConversationStore {
         let idx = if let Some(idx) = dirty_idx {
             idx
         } else {
-            let (rows, _) = self
-                .conn
-                .execute(
-                    "SELECT idx, payload FROM records WHERE state = 1 AND role != 2 ORDER BY idx DESC LIMIT 1",
-                    &[],
-                )
-                .ok()?;
-            let row = rows.first()?;
-            let idx = u64::try_from(row.first()?.as_i64()?).ok()?;
+            let (idx, rec) = self.conn.last_writing_visible()?;
             if self.dirty_records.contains_key(&idx) {
                 return None;
             }
-            let rec: Record = serde_json::from_str(row.get(1)?.as_text()?).ok()?;
             let seq = self.meta.seq;
             self.dirty_records.insert(idx, (seq, rec));
             idx
@@ -74,29 +64,12 @@ impl ConversationStore {
         let idx = if let Some(idx) = dirty_idx {
             idx
         } else {
-            let (rows, _) = self
-                .conn
-                .execute(
-                    "SELECT idx, payload FROM records WHERE state = 1 AND role = 2 ORDER BY idx DESC LIMIT 32",
-                    &[],
-                )
-                .ok()?;
             let mut found = None;
-            for row in rows {
-                let Some(idx) = row
-                    .first()
-                    .and_then(SqlVal::as_i64)
-                    .and_then(|v| u64::try_from(v).ok())
-                else {
-                    continue;
-                };
+            for (idx, rec) in self.conn.recent_writing_tools() {
                 if self.dirty_records.contains_key(&idx) {
                     continue;
                 }
-                if let Some(raw) = row.get(1).and_then(SqlVal::as_text)
-                    && let Ok(rec) = serde_json::from_str::<Record>(raw)
-                    && matches_call(&rec)
-                {
+                if matches_call(&rec) {
                     let seq = self.meta.seq;
                     self.dirty_records.insert(idx, (seq, rec));
                     found = Some(idx);

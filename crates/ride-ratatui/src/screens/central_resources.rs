@@ -288,9 +288,7 @@ pub(super) fn module_detail_resource_rows(
             bg,
         ));
         let detail = format!(
-            "SQLite {}q/{} · HTTP {}/{} · 进程 {}/{} · 峰值Poll {}",
-            m.sqlite_queries,
-            format_bytes(m.sqlite_cache_bytes),
+            "HTTP {}/{} · 进程 {}/{} · 峰值Poll {}",
             m.http_in_requests,
             m.http_out_requests,
             m.process_active,
@@ -643,11 +641,7 @@ fn push_monitor_entries_rows(
             m.http_out_requests,
         );
         let line2 = format!(
-            "SQLite {}连 {}次({}) 缓存{} · 进程 {}/{}({}) · 调度 {}次 峰值{} · 运行 {}",
-            m.sqlite_open_conns,
-            m.sqlite_queries,
-            format_duration_us(m.sqlite_time_us),
-            format_bytes(m.sqlite_cache_bytes),
+            "进程 {}/{}({}) · 调度 {}次 峰值{} · 运行 {}",
             m.process_active,
             m.process_spawns,
             format_bytes(m.process_stdio_bytes),

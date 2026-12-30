@@ -2,6 +2,7 @@
 //! indexed lookups, extension state storage, and FTS5 trigram search.
 
 use super::types::{InboxEntry, Record, Spent, State, Status};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
@@ -12,31 +13,6 @@ pub const DB_FILE: &str = "conversation.db";
 
 const SHORT_QUERY_SCAN_CAP: u64 = 50_000;
 const SHORT_QUERY_CHUNK: u64 = 500;
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum SqlVal {
-    Null,
-    Int(i64),
-    Real(f64),
-    Text(String),
-    Blob(Vec<u8>),
-}
-
-impl SqlVal {
-    pub(crate) fn as_text(&self) -> Option<&str> {
-        match self {
-            Self::Text(s) => Some(s.as_str()),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn as_i64(&self) -> Option<i64> {
-        match self {
-            Self::Int(n) => Some(*n),
-            _ => None,
-        }
-    }
-}
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ConversationMeta {
@@ -61,205 +37,45 @@ impl ConversationMeta {
 }
 
 pub(crate) struct DbConn {
-    conn: std::sync::Mutex<Option<backend::RawConn>>,
+    conn: std::sync::Mutex<Option<Connection>>,
 }
 
-impl DbConn {
-    pub fn open_raw(path: &str) -> Result<Self, String> {
-        Ok(Self {
-            conn: std::sync::Mutex::new(Some(backend::raw_open(path)?)),
-        })
-    }
-
-    pub fn close(&self) {
-        let _ = self.conn.lock().unwrap_or_else(|e| e.into_inner()).take();
-    }
-
-    pub fn execute(&self, sql: &str, params: &[SqlVal]) -> Result<(Vec<Vec<SqlVal>>, u64), String> {
-        let guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let conn = guard.as_ref().ok_or("sqlite connection closed")?;
-        backend::raw_exec(conn, sql, params)
-    }
-
-    pub fn execute_batch(&self, sql: &str) -> Result<(), String> {
-        let guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let conn = guard.as_ref().ok_or("sqlite connection closed")?;
-        backend::raw_batch(conn, sql)
-    }
-
-    pub fn transaction(&self, stmts: Vec<(String, Vec<SqlVal>)>) -> Result<(), String> {
-        if stmts.is_empty() {
-            return Ok(());
+fn open_connection(path: &str) -> Result<Connection, String> {
+    let in_memory = path == ":memory:";
+    let conn = if in_memory {
+        Connection::open_in_memory().map_err(|err| err.to_string())?
+    } else {
+        let fs_path = Path::new(path);
+        if let Some(parent) = fs_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
         }
-        let mut guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let conn = guard.as_mut().ok_or("sqlite connection closed")?;
-        backend::raw_tx(conn, stmts)
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-mod backend {
-    use super::SqlVal;
-    use crate::ride::kernel::sqlite::{Connection, SqlStmt, SqlValue};
-
-    pub(super) type RawConn = Connection;
-
-    fn to_wit(val: &SqlVal) -> SqlValue {
-        match val {
-            SqlVal::Null => SqlValue::Null,
-            SqlVal::Int(n) => SqlValue::Integer(*n),
-            SqlVal::Real(f) => SqlValue::Real(*f),
-            SqlVal::Text(s) => SqlValue::Text(s.clone()),
-            SqlVal::Blob(b) => SqlValue::Blob(b.clone()),
-        }
-    }
-
-    fn from_wit(val: SqlValue) -> SqlVal {
-        match val {
-            SqlValue::Null => SqlVal::Null,
-            SqlValue::Integer(n) => SqlVal::Int(n),
-            SqlValue::Real(f) => SqlVal::Real(f),
-            SqlValue::Text(s) => SqlVal::Text(s),
-            SqlValue::Blob(b) => SqlVal::Blob(b),
-        }
-    }
-
-    pub(super) fn raw_open(path: &str) -> Result<RawConn, String> {
-        Connection::open(path)
-    }
-
-    pub(super) fn raw_exec(
-        conn: &RawConn,
-        sql: &str,
-        params: &[SqlVal],
-    ) -> Result<(Vec<Vec<SqlVal>>, u64), String> {
-        let wit_params: Vec<SqlValue> = params.iter().map(to_wit).collect();
-        let res = conn.execute(sql, &wit_params)?;
-        let rows = res
-            .rows
-            .into_iter()
-            .map(|r| r.values.into_iter().map(from_wit).collect())
-            .collect();
-        Ok((rows, res.rows_affected))
-    }
-
-    pub(super) fn raw_batch(conn: &RawConn, sql: &str) -> Result<(), String> {
-        conn.execute_batch(sql)
-    }
-
-    pub(super) fn raw_tx(
-        conn: &mut RawConn,
-        stmts: Vec<(String, Vec<SqlVal>)>,
-    ) -> Result<(), String> {
-        let batch: Vec<SqlStmt> = stmts
-            .into_iter()
-            .map(|(sql, params)| SqlStmt {
-                sql,
-                params: params.iter().map(to_wit).collect(),
-            })
-            .collect();
-        conn.transaction(&batch)?;
-        Ok(())
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-mod backend {
-    use super::{Path, SqlVal};
-    use rusqlite::types::{Value as SqliteValue, ValueRef};
-    use rusqlite::{Connection, params_from_iter};
-
-    pub(super) type RawConn = Connection;
-
-    fn to_rusqlite(val: &SqlVal) -> SqliteValue {
-        match val {
-            SqlVal::Null => SqliteValue::Null,
-            SqlVal::Int(n) => SqliteValue::Integer(*n),
-            SqlVal::Real(f) => SqliteValue::Real(*f),
-            SqlVal::Text(s) => SqliteValue::Text(s.clone()),
-            SqlVal::Blob(b) => SqliteValue::Blob(b.clone()),
-        }
-    }
-
-    fn from_rusqlite(val: ValueRef<'_>) -> SqlVal {
-        match val {
-            ValueRef::Null => SqlVal::Null,
-            ValueRef::Integer(n) => SqlVal::Int(n),
-            ValueRef::Real(f) => SqlVal::Real(f),
-            ValueRef::Text(bytes) => SqlVal::Text(String::from_utf8_lossy(bytes).into_owned()),
-            ValueRef::Blob(bytes) => SqlVal::Blob(bytes.to_vec()),
-        }
-    }
-
-    pub(super) fn raw_open(path: &str) -> Result<RawConn, String> {
-        let in_memory = path == ":memory:";
-        let conn = if in_memory {
-            Connection::open_in_memory().map_err(|err| err.to_string())?
-        } else {
-            let fs_path = Path::new(path);
-            if let Some(parent) = fs_path.parent() {
-                std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
-            }
-            Connection::open(fs_path).map_err(|err| err.to_string())?
-        };
-        if !in_memory {
-            conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
-                .map_err(|err| err.to_string())?;
-        }
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
+        #[cfg(target_arch = "wasm32")]
+        let c = Connection::open_with_flags_and_vfs(fs_path, flags, "unix-none")
+            .map_err(|err| err.to_string())?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let c = Connection::open_with_flags(fs_path, flags).map_err(|err| err.to_string())?;
+        c
+    };
+    if !in_memory {
+        #[cfg(target_arch = "wasm32")]
         conn.execute_batch(
-            "PRAGMA foreign_keys = ON;
-             PRAGMA busy_timeout = 5000;
-             PRAGMA temp_store = MEMORY;",
+            "PRAGMA locking_mode = EXCLUSIVE;
+             PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;",
         )
         .map_err(|err| err.to_string())?;
-        Ok(conn)
+        #[cfg(not(target_arch = "wasm32"))]
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
+            .map_err(|err| err.to_string())?;
     }
-
-    pub(super) fn raw_exec(
-        conn: &Connection,
-        sql: &str,
-        params: &[SqlVal],
-    ) -> Result<(Vec<Vec<SqlVal>>, u64), String> {
-        let bound: Vec<SqliteValue> = params.iter().map(to_rusqlite).collect();
-        let mut stmt = conn.prepare(sql).map_err(|err| err.to_string())?;
-        let cols = stmt.column_count();
-        if cols > 0 {
-            let mut cursor = stmt
-                .query(params_from_iter(bound.iter()))
-                .map_err(|err| err.to_string())?;
-            let mut rows = Vec::new();
-            while let Some(row) = cursor.next().map_err(|err| err.to_string())? {
-                let mut values = Vec::with_capacity(cols);
-                for i in 0..cols {
-                    values.push(from_rusqlite(
-                        row.get_ref(i).map_err(|err| err.to_string())?,
-                    ));
-                }
-                rows.push(values);
-            }
-            Ok((rows, 0))
-        } else {
-            let affected = stmt
-                .execute(params_from_iter(bound.iter()))
-                .map_err(|err| err.to_string())?;
-            Ok((Vec::new(), u64::try_from(affected).unwrap_or(0)))
-        }
-    }
-
-    pub(super) fn raw_batch(conn: &RawConn, sql: &str) -> Result<(), String> {
-        conn.execute_batch(sql).map_err(|err| err.to_string())
-    }
-
-    pub(super) fn raw_tx(
-        conn: &mut RawConn,
-        stmts: Vec<(String, Vec<SqlVal>)>,
-    ) -> Result<(), String> {
-        let tx = conn.transaction().map_err(|err| err.to_string())?;
-        for (sql, params) in stmts {
-            raw_exec(&tx, &sql, &params)?;
-        }
-        tx.commit().map_err(|err| err.to_string())
-    }
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         PRAGMA busy_timeout = 5000;
+         PRAGMA temp_store = MEMORY;",
+    )
+    .map_err(|err| err.to_string())?;
+    Ok(conn)
 }
 
 pub fn role_to_i64(role: crate::contract::Role) -> i64 {
@@ -318,6 +134,31 @@ fn decode_json<T: DeserializeOwned>(raw: &str) -> Result<T, String> {
 }
 
 impl DbConn {
+    fn open_raw(path: &str) -> Result<Self, String> {
+        Ok(Self {
+            conn: std::sync::Mutex::new(Some(open_connection(path)?)),
+        })
+    }
+
+    pub fn close(&self) {
+        let _ = self.conn.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+
+    fn with_conn<T>(&self, f: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
+        let guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = guard.as_ref().ok_or("sqlite connection closed")?;
+        f(conn)
+    }
+
+    fn with_conn_mut<T>(
+        &self,
+        f: impl FnOnce(&mut Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = guard.as_mut().ok_or("sqlite connection closed")?;
+        f(conn)
+    }
+
     pub fn open(path: &Path) -> Result<Self, String> {
         let path_str = path.to_string_lossy().replace('\\', "/");
         let conn = Self::open_raw(&path_str)?;
@@ -337,164 +178,223 @@ impl DbConn {
             return None;
         }
         let path_str = path.to_string_lossy().replace('\\', "/");
-        let conn = Self::open_raw(&path_str).ok()?;
-        let (rows, _) = conn
-            .execute("SELECT value FROM meta WHERE key = 'state'", &[])
-            .ok()?;
-        let raw = rows.first()?.first()?.as_text()?;
-        serde_json::from_str::<Option<Status>>(raw).ok().flatten()
+        let conn = open_connection(&path_str).ok()?;
+        let raw: String = conn
+            .query_row("SELECT value FROM meta WHERE key = 'state'", [], |r| {
+                r.get(0)
+            })
+            .optional()
+            .ok()??;
+        serde_json::from_str::<Option<Status>>(&raw).ok().flatten()
     }
 
     fn init_schema(&self) -> Result<(), String> {
-        self.execute_batch(
-            "CREATE TABLE IF NOT EXISTS meta (
-                key   TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS extensions (
-                namespace  TEXT PRIMARY KEY,
-                value_json TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS records (
-                idx           INTEGER PRIMARY KEY,
-                id            TEXT    NOT NULL UNIQUE,
-                seq           INTEGER NOT NULL,
-                role          INTEGER NOT NULL,
-                state         INTEGER NOT NULL,
-                is_compaction INTEGER NOT NULL DEFAULT 0,
-                kept_from_id  TEXT,
-                created_at    TEXT    NOT NULL,
-                payload       TEXT    NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_records_seq ON records(seq);
-            CREATE INDEX IF NOT EXISTS idx_records_compaction ON records(is_compaction, state, idx);
-            CREATE INDEX IF NOT EXISTS idx_records_writing ON records(role, idx) WHERE state = 1;
-            CREATE VIRTUAL TABLE IF NOT EXISTS records_fts USING fts5(
-                body,
-                content='',
-                contentless_delete=1,
-                tokenize='trigram'
-            );",
-        )
+        self.with_conn(|conn| {
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS meta (
+                    key   TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS extensions (
+                    namespace  TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS records (
+                    idx           INTEGER PRIMARY KEY,
+                    id            TEXT    NOT NULL UNIQUE,
+                    seq           INTEGER NOT NULL,
+                    role          INTEGER NOT NULL,
+                    state         INTEGER NOT NULL,
+                    is_compaction INTEGER NOT NULL DEFAULT 0,
+                    kept_from_id  TEXT,
+                    created_at    TEXT    NOT NULL,
+                    payload       TEXT    NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_records_seq ON records(seq);
+                CREATE INDEX IF NOT EXISTS idx_records_compaction ON records(is_compaction, state, idx);
+                CREATE INDEX IF NOT EXISTS idx_records_writing ON records(role, idx) WHERE state = 1;
+                CREATE VIRTUAL TABLE IF NOT EXISTS records_fts USING fts5(
+                    body,
+                    content='',
+                    contentless_delete=1,
+                    tokenize='trigram'
+                );",
+            )
+            .map_err(|err| err.to_string())
+        })
     }
 
     pub fn load_meta(&self) -> Result<ConversationMeta, String> {
-        let (rows, _) = self.execute("SELECT key, value FROM meta", &[])?;
-        let mut meta = ConversationMeta::default();
-        let mut has_row_count = false;
-        for row in rows {
-            let Some(key) = row.first().and_then(SqlVal::as_text) else {
-                continue;
-            };
-            let Some(val) = row.get(1).and_then(SqlVal::as_text) else {
-                continue;
-            };
-            match key {
-                "epoch" => meta.epoch = val.to_string(),
-                "seq" => meta.seq = val.parse().map_err(|e| format!("bad seq: {e}"))?,
-                "row_count" => {
-                    meta.row_count = val.parse().map_err(|e| format!("bad row_count: {e}"))?;
-                    has_row_count = true;
+        self.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT key, value FROM meta")
+                .map_err(|err| err.to_string())?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|err| err.to_string())?;
+            let mut meta = ConversationMeta::default();
+            let mut has_row_count = false;
+            for row in rows {
+                let (key, val) = row.map_err(|err| err.to_string())?;
+                match key.as_str() {
+                    "epoch" => meta.epoch = val,
+                    "seq" => meta.seq = val.parse().map_err(|e| format!("bad seq: {e}"))?,
+                    "row_count" => {
+                        meta.row_count = val.parse().map_err(|e| format!("bad row_count: {e}"))?;
+                        has_row_count = true;
+                    }
+                    "inbox" => meta.inbox = decode_json(&val)?,
+                    "state" => meta.state = decode_json(&val)?,
+                    "spent" => meta.spent = decode_json(&val)?,
+                    "recovery_count" => {
+                        meta.recovery_count = val
+                            .parse()
+                            .map_err(|e| format!("bad recovery_count: {e}"))?;
+                    }
+                    "recovery_window_at" => meta.recovery_window_at = decode_json(&val)?,
+                    _ => {}
                 }
-                "inbox" => meta.inbox = decode_json(val)?,
-                "state" => meta.state = decode_json(val)?,
-                "spent" => meta.spent = decode_json(val)?,
-                "recovery_count" => {
-                    meta.recovery_count = val
-                        .parse()
-                        .map_err(|e| format!("bad recovery_count: {e}"))?;
-                }
-                "recovery_window_at" => meta.recovery_window_at = decode_json(val)?,
-                _ => {}
             }
-        }
-        if meta.epoch.is_empty() {
-            meta.epoch = Uuid::new_v4().to_string();
-        }
-        if !has_row_count {
-            let (cnt_rows, _) =
-                self.execute("SELECT COALESCE(MAX(idx) + 1, 0) FROM records", &[])?;
-            let derived = cnt_rows
-                .first()
-                .and_then(|r| r.first())
-                .and_then(SqlVal::as_i64)
-                .unwrap_or(0);
-            meta.row_count = u64::try_from(derived).unwrap_or(0);
-        }
-        Ok(meta)
+            if meta.epoch.is_empty() {
+                meta.epoch = Uuid::new_v4().to_string();
+            }
+            if !has_row_count {
+                let derived: i64 = conn
+                    .query_row("SELECT COALESCE(MAX(idx) + 1, 0) FROM records", [], |r| {
+                        r.get(0)
+                    })
+                    .map_err(|err| err.to_string())?;
+                meta.row_count = u64::try_from(derived).unwrap_or(0);
+            }
+            Ok(meta)
+        })
     }
 
     pub fn record_at(&self, idx: u64) -> Option<Record> {
         let idx_i = i64::try_from(idx).ok()?;
-        let (rows, _) = self
-            .execute(
-                "SELECT payload FROM records WHERE idx = ?1",
-                &[SqlVal::Int(idx_i)],
-            )
-            .ok()?;
-        let raw = rows.first()?.first()?.as_text()?;
-        serde_json::from_str(raw).ok()
+        let raw = self
+            .with_conn(|conn| {
+                conn.query_row("SELECT payload FROM records WHERE idx = ?1", [idx_i], |r| {
+                    r.get::<_, String>(0)
+                })
+                .optional()
+                .map_err(|err| err.to_string())
+            })
+            .ok()??;
+        serde_json::from_str(&raw).ok()
     }
 
     pub fn place_of(&self, id: &str) -> Option<u64> {
-        let (rows, _) = self
-            .execute(
-                "SELECT idx FROM records WHERE id = ?1",
-                &[SqlVal::Text(id.to_string())],
-            )
-            .ok()?;
-        let idx = rows.first()?.first()?.as_i64()?;
+        let idx = self
+            .with_conn(|conn| {
+                conn.query_row("SELECT idx FROM records WHERE id = ?1", [id], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .optional()
+                .map_err(|err| err.to_string())
+            })
+            .ok()??;
         u64::try_from(idx).ok()
     }
 
     pub fn owner_row(&self, idx: u64) -> Option<u64> {
         let idx_i = i64::try_from(idx).ok()?;
-        let (rows, _) = self
-            .execute(
-                "SELECT MAX(idx) FROM records WHERE idx <= ?1 AND role != 2",
-                &[SqlVal::Int(idx_i)],
-            )
-            .ok()?;
-        let found = rows.first()?.first()?.as_i64()?;
+        let found = self
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT MAX(idx) FROM records WHERE idx <= ?1 AND role != 2",
+                    [idx_i],
+                    |r| r.get::<_, Option<i64>>(0),
+                )
+                .map_err(|err| err.to_string())
+            })
+            .ok()??;
         u64::try_from(found).ok()
     }
 
     pub fn last_created_at(&self) -> Option<String> {
-        let (rows, _) = self
-            .execute(
+        self.with_conn(|conn| {
+            conn.query_row(
                 "SELECT created_at FROM records ORDER BY idx DESC LIMIT 1",
-                &[],
+                [],
+                |r| r.get::<_, String>(0),
             )
-            .ok()?;
-        rows.first()?.first()?.as_text().map(str::to_string)
+            .optional()
+            .map_err(|err| err.to_string())
+        })
+        .ok()?
+    }
+
+    pub fn last_writing_visible(&self) -> Option<(u64, Record)> {
+        let (idx, raw) = self
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT idx, payload FROM records WHERE state = 1 AND role != 2 ORDER BY idx DESC LIMIT 1",
+                    [],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()
+                .map_err(|err| err.to_string())
+            })
+            .ok()??;
+        let idx_u = u64::try_from(idx).ok()?;
+        let rec: Record = serde_json::from_str(&raw).ok()?;
+        Some((idx_u, rec))
+    }
+
+    pub fn recent_writing_tools(&self) -> Vec<(u64, Record)> {
+        self.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT idx, payload FROM records WHERE state = 1 AND role = 2 ORDER BY idx DESC LIMIT 32",
+                )
+                .map_err(|err| err.to_string())?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|err| err.to_string())?;
+            Ok(rows
+                .filter_map(Result::ok)
+                .filter_map(|(idx, raw)| {
+                    Some((u64::try_from(idx).ok()?, serde_json::from_str(&raw).ok()?))
+                })
+                .collect())
+        })
+        .unwrap_or_default()
     }
 
     pub fn trailing_rows(&self, limit: u64, before_idx: Option<u64>) -> Vec<(u64, Record)> {
-        let (rows, _) = match before_idx {
-            Some(bound) => {
-                let Ok(b) = i64::try_from(bound) else {
-                    return Vec::new();
-                };
-                self.execute(
-                    "SELECT idx, payload FROM records WHERE idx < ?1 ORDER BY idx DESC LIMIT ?2",
-                    &[SqlVal::Int(b), SqlVal::Int(limit as i64)],
-                )
-                .unwrap_or_default()
-            }
-            None => self
-                .execute(
-                    "SELECT idx, payload FROM records ORDER BY idx DESC LIMIT ?1",
-                    &[SqlVal::Int(limit as i64)],
-                )
-                .unwrap_or_default(),
-        };
-        rows.into_iter()
-            .filter_map(|row| {
-                let idx = u64::try_from(row.first()?.as_i64()?).ok()?;
-                let rec: Record = serde_json::from_str(row.get(1)?.as_text()?).ok()?;
-                Some((idx, rec))
-            })
-            .collect()
+        self.with_conn(|conn| {
+            let rows: Vec<(i64, String)> = match before_idx {
+                Some(bound) => {
+                    let Ok(b) = i64::try_from(bound) else {
+                        return Ok(Vec::new());
+                    };
+                    let mut stmt = conn
+                        .prepare("SELECT idx, payload FROM records WHERE idx < ?1 ORDER BY idx DESC LIMIT ?2")
+                        .map_err(|err| err.to_string())?;
+                    stmt.query_map([b, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))
+                        .map_err(|err| err.to_string())?
+                        .filter_map(Result::ok)
+                        .collect()
+                }
+                None => {
+                    let mut stmt = conn
+                        .prepare("SELECT idx, payload FROM records ORDER BY idx DESC LIMIT ?1")
+                        .map_err(|err| err.to_string())?;
+                    stmt.query_map([limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))
+                        .map_err(|err| err.to_string())?
+                        .filter_map(Result::ok)
+                        .collect()
+                }
+            };
+            Ok(rows
+                .into_iter()
+                .filter_map(|(idx, raw)| {
+                    Some((u64::try_from(idx).ok()?, serde_json::from_str(&raw).ok()?))
+                })
+                .collect())
+        })
+        .unwrap_or_default()
     }
 
     pub fn records_range_asc(
@@ -505,60 +405,68 @@ impl DbConn {
         let Ok(s) = i64::try_from(start_incl) else {
             return Vec::new();
         };
-        let (rows, _) = match end_excl {
-            Some(e) => {
-                let Ok(e_i) = i64::try_from(e) else {
-                    return Vec::new();
-                };
-                self.execute(
-                    "SELECT idx, payload FROM records WHERE idx >= ?1 AND idx < ?2 ORDER BY idx ASC",
-                    &[SqlVal::Int(s), SqlVal::Int(e_i)],
-                )
-                .unwrap_or_else(|err| {
-                    eprintln!("warning: records_range_asc query failed: {err}");
-                    Default::default()
+        let res = self.with_conn(|conn| {
+            let rows: Vec<(i64, String)> = match end_excl {
+                Some(e) => {
+                    let Ok(e_i) = i64::try_from(e) else {
+                        return Ok(Vec::new());
+                    };
+                    let mut stmt = conn
+                        .prepare("SELECT idx, payload FROM records WHERE idx >= ?1 AND idx < ?2 ORDER BY idx ASC")
+                        .map_err(|err| err.to_string())?;
+                    stmt.query_map([s, e_i], |r| Ok((r.get(0)?, r.get(1)?)))
+                        .map_err(|err| err.to_string())?
+                        .filter_map(Result::ok)
+                        .collect()
+                }
+                None => {
+                    let mut stmt = conn
+                        .prepare("SELECT idx, payload FROM records WHERE idx >= ?1 ORDER BY idx ASC")
+                        .map_err(|err| err.to_string())?;
+                    stmt.query_map([s], |r| Ok((r.get(0)?, r.get(1)?)))
+                        .map_err(|err| err.to_string())?
+                        .filter_map(Result::ok)
+                        .collect()
+                }
+            };
+            Ok(rows
+                .into_iter()
+                .filter_map(|(idx, raw)| {
+                    Some((usize::try_from(idx).ok()?, serde_json::from_str(&raw).ok()?))
                 })
-            }
-            None => self
-                .execute(
-                    "SELECT idx, payload FROM records WHERE idx >= ?1 ORDER BY idx ASC",
-                    &[SqlVal::Int(s)],
-                )
-                .unwrap_or_else(|err| {
-                    eprintln!("warning: records_range_asc query failed: {err}");
-                    Default::default()
-                }),
-        };
-        rows.into_iter()
-            .filter_map(|row| {
-                let idx = usize::try_from(row.first()?.as_i64()?).ok()?;
-                let rec: Record = serde_json::from_str(row.get(1)?.as_text()?).ok()?;
-                Some((idx, rec))
-            })
-            .collect()
+                .collect())
+        });
+        res.unwrap_or_else(|err| {
+            eprintln!("warning: records_range_asc query failed: {err}");
+            Vec::new()
+        })
     }
 
     pub fn context_records(&self) -> Vec<Record> {
-        let Ok((comp_rows, _)) = self.execute(
-            "SELECT idx, kept_from_id FROM records WHERE is_compaction = 1 AND state = 0 ORDER BY idx DESC LIMIT 1",
-            &[],
-        ) else {
+        let comp = self
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT idx, kept_from_id FROM records WHERE is_compaction = 1 AND state = 0 ORDER BY idx DESC LIMIT 1",
+                    [],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)),
+                )
+                .optional()
+                .map_err(|err| err.to_string())
+            })
+            .ok();
+        let Some(comp) = comp else {
             return Vec::new();
         };
-        let Some(comp_row) = comp_rows.first() else {
+        let Some((summary_idx, kept_from_id)) = comp else {
             return self
                 .records_range_asc(0, None)
                 .into_iter()
                 .map(|(_, r)| r)
                 .collect();
         };
-        let Some(summary_idx) = comp_row.first().and_then(SqlVal::as_i64) else {
-            return Vec::new();
-        };
         let summary_u64 = u64::try_from(summary_idx).unwrap_or(0);
-        let kept_idx = comp_row
-            .get(1)
-            .and_then(SqlVal::as_text)
+        let kept_idx = kept_from_id
+            .as_deref()
             .and_then(|id| self.place_of(id))
             .filter(|&k| k < summary_u64);
 
@@ -567,22 +475,25 @@ impl DbConn {
             out.push(summary);
         }
         if let Some(kept) = kept_idx {
-            let (kept_rows, _) = self
-                .execute(
-                    "SELECT payload FROM records WHERE idx >= ?1 AND idx < ?2 AND is_compaction = 0 ORDER BY idx ASC",
-                    &[SqlVal::Int(kept as i64), SqlVal::Int(summary_idx)],
-                )
+            let kept_rows = self
+                .with_conn(|conn| {
+                    let mut stmt = conn
+                        .prepare(
+                            "SELECT payload FROM records WHERE idx >= ?1 AND idx < ?2 AND is_compaction = 0 ORDER BY idx ASC",
+                        )
+                        .map_err(|err| err.to_string())?;
+                    Ok(stmt
+                        .query_map([kept as i64, summary_idx], |r| r.get::<_, String>(0))
+                        .map_err(|err| err.to_string())?
+                        .filter_map(Result::ok)
+                        .filter_map(|raw| serde_json::from_str::<Record>(&raw).ok())
+                        .collect::<Vec<_>>())
+                })
                 .unwrap_or_else(|err| {
                     eprintln!("warning: context_records kept query failed: {err}");
-                    Default::default()
+                    Vec::new()
                 });
-            for row in kept_rows {
-                if let Some(raw) = row.first().and_then(SqlVal::as_text)
-                    && let Ok(rec) = serde_json::from_str(raw)
-                {
-                    out.push(rec);
-                }
-            }
+            out.extend(kept_rows);
         }
         for (_, rec) in self.records_range_asc(summary_u64 + 1, None) {
             out.push(rec);
@@ -619,13 +530,17 @@ impl DbConn {
         let next_vis = i64::try_from(raw_end)
             .ok()
             .and_then(|end_i| {
-                self.execute(
-                    "SELECT MIN(idx) FROM records WHERE idx >= ?1 AND role != 2",
-                    &[SqlVal::Int(end_i)],
-                )
+                self.with_conn(|conn| {
+                    conn.query_row(
+                        "SELECT MIN(idx) FROM records WHERE idx >= ?1 AND role != 2",
+                        [end_i],
+                        |r| r.get::<_, Option<i64>>(0),
+                    )
+                    .map_err(|err| err.to_string())
+                })
                 .ok()
+                .flatten()
             })
-            .and_then(|(rows, _)| rows.first()?.first()?.as_i64())
             .and_then(|idx| u64::try_from(idx).ok());
         self.records_range_asc(aligned_start, next_vis)
     }
@@ -634,22 +549,25 @@ impl DbConn {
         let Ok(seq_i) = i64::try_from(since_seq) else {
             return Vec::new();
         };
-        let (rows, _) = self
-            .execute(
-                "SELECT idx, payload FROM records WHERE seq > ?1 ORDER BY idx ASC",
-                &[SqlVal::Int(seq_i)],
-            )
-            .unwrap_or_else(|err| {
-                eprintln!("warning: records_since_seq query failed: {err}");
-                Default::default()
-            });
-        rows.into_iter()
-            .filter_map(|row| {
-                let idx = usize::try_from(row.first()?.as_i64()?).ok()?;
-                let rec: Record = serde_json::from_str(row.get(1)?.as_text()?).ok()?;
-                Some((idx, rec))
-            })
-            .collect()
+        self.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT idx, payload FROM records WHERE seq > ?1 ORDER BY idx ASC")
+                .map_err(|err| err.to_string())?;
+            Ok(stmt
+                .query_map([seq_i], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                })
+                .map_err(|err| err.to_string())?
+                .filter_map(Result::ok)
+                .filter_map(|(idx, raw)| {
+                    Some((usize::try_from(idx).ok()?, serde_json::from_str(&raw).ok()?))
+                })
+                .collect())
+        })
+        .unwrap_or_else(|err| {
+            eprintln!("warning: records_since_seq query failed: {err}");
+            Vec::new()
+        })
     }
 
     pub fn search(&self, query: &str, limit: u32) -> Vec<Record> {
@@ -660,20 +578,27 @@ impl DbConn {
         }
         if trimmed.chars().count() >= 3 {
             let escaped = format!("\"{}\"", trimmed.replace('"', "\"\""));
-            let Ok((rows, _)) = self.execute(
-                "SELECT r.payload FROM records_fts f
-                 JOIN records r ON r.idx = f.rowid
-                 WHERE records_fts MATCH ?1
-                 ORDER BY r.idx DESC
-                 LIMIT ?2",
-                &[SqlVal::Text(escaped), SqlVal::Int(i64::from(limit))],
-            ) else {
-                return Vec::new();
-            };
-            return rows
-                .into_iter()
-                .filter_map(|row| serde_json::from_str(row.first()?.as_text()?).ok())
-                .collect();
+            return self
+                .with_conn(|conn| {
+                    let mut stmt = conn
+                        .prepare(
+                            "SELECT r.payload FROM records_fts f
+                             JOIN records r ON r.idx = f.rowid
+                             WHERE records_fts MATCH ?1
+                             ORDER BY r.idx DESC
+                             LIMIT ?2",
+                        )
+                        .map_err(|err| err.to_string())?;
+                    Ok(stmt
+                        .query_map(params![escaped, i64::from(limit)], |r| {
+                            r.get::<_, String>(0)
+                        })
+                        .map_err(|err| err.to_string())?
+                        .filter_map(Result::ok)
+                        .filter_map(|raw| serde_json::from_str(&raw).ok())
+                        .collect())
+                })
+                .unwrap_or_default();
         }
 
         let needle = trimmed.to_lowercase();
@@ -703,36 +628,34 @@ impl DbConn {
     }
 
     pub fn get_ext(&self, namespace: &str) -> Result<Option<String>, String> {
-        let (rows, _) = self.execute(
-            "SELECT value_json FROM extensions WHERE namespace = ?1",
-            &[SqlVal::Text(namespace.to_string())],
-        )?;
-        Ok(rows
-            .first()
-            .and_then(|r| r.first())
-            .and_then(SqlVal::as_text)
-            .map(str::to_string))
+        self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT value_json FROM extensions WHERE namespace = ?1",
+                [namespace],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|err| err.to_string())
+        })
     }
 
     pub fn set_ext(&self, namespace: &str, value_json: Option<&str>) -> Result<(), String> {
-        match value_json {
-            None => {
-                self.execute(
-                    "DELETE FROM extensions WHERE namespace = ?1",
-                    &[SqlVal::Text(namespace.to_string())],
-                )?;
+        self.with_conn(|conn| {
+            match value_json {
+                None => {
+                    conn.execute("DELETE FROM extensions WHERE namespace = ?1", [namespace])
+                        .map_err(|err| err.to_string())?;
+                }
+                Some(json) => {
+                    conn.execute(
+                        "INSERT OR REPLACE INTO extensions(namespace, value_json) VALUES(?1, ?2)",
+                        params![namespace, json],
+                    )
+                    .map_err(|err| err.to_string())?;
+                }
             }
-            Some(json) => {
-                self.execute(
-                    "INSERT OR REPLACE INTO extensions(namespace, value_json) VALUES(?1, ?2)",
-                    &[
-                        SqlVal::Text(namespace.to_string()),
-                        SqlVal::Text(json.to_string()),
-                    ],
-                )?;
-            }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     pub fn flush_batch(
@@ -743,62 +666,74 @@ impl DbConn {
         if meta.is_none() && dirty.is_empty() {
             return Ok(());
         }
-        let mut stmts: Vec<(String, Vec<SqlVal>)> = Vec::new();
-        for (&idx, &(seq, ref rec)) in dirty {
-            let idx_i = i64::try_from(idx).map_err(|_| "row index overflow".to_string())?;
-            let seq_i = i64::try_from(seq).unwrap_or(i64::MAX);
-            let is_compaction = i64::from(rec.is_compaction());
-            let kept_from = rec.kept_from().map_or(SqlVal::Null, SqlVal::Text);
-            let payload = encode_json(rec)?;
-            stmts.push((
-                "INSERT OR REPLACE INTO records(idx, id, seq, role, state, is_compaction, kept_from_id, created_at, payload)
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)".into(),
-                vec![
-                    SqlVal::Int(idx_i),
-                    SqlVal::Text(rec.id.clone()),
-                    SqlVal::Int(seq_i),
-                    SqlVal::Int(role_to_i64(rec.prompt.role)),
-                    SqlVal::Int(state_to_i64(rec.state)),
-                    SqlVal::Int(is_compaction),
-                    kept_from,
-                    SqlVal::Text(rec.created_at.clone()),
-                    SqlVal::Text(payload),
-                ],
-            ));
-            if rec.state != State::Writing {
-                stmts.push((
-                    "DELETE FROM records_fts WHERE rowid = ?1".into(),
-                    vec![SqlVal::Int(idx_i)],
-                ));
-                let body = extract_searchable_text(rec);
-                if !body.is_empty() {
-                    stmts.push((
-                        "INSERT INTO records_fts(rowid, body) VALUES(?1, ?2)".into(),
-                        vec![SqlVal::Int(idx_i), SqlVal::Text(body)],
-                    ));
+        self.with_conn_mut(|conn| {
+            let tx = conn.transaction().map_err(|err| err.to_string())?;
+            if !dirty.is_empty() {
+                let mut upsert_rec = tx
+                    .prepare(
+                        "INSERT OR REPLACE INTO records(idx, id, seq, role, state, is_compaction, kept_from_id, created_at, payload)
+                         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    )
+                    .map_err(|err| err.to_string())?;
+                let mut delete_fts = tx
+                    .prepare("DELETE FROM records_fts WHERE rowid = ?1")
+                    .map_err(|err| err.to_string())?;
+                let mut insert_fts = tx
+                    .prepare("INSERT INTO records_fts(rowid, body) VALUES(?1, ?2)")
+                    .map_err(|err| err.to_string())?;
+                for (&idx, &(seq, ref rec)) in dirty {
+                    let idx_i =
+                        i64::try_from(idx).map_err(|_| "row index overflow".to_string())?;
+                    let seq_i = i64::try_from(seq).unwrap_or(i64::MAX);
+                    let is_compaction = i64::from(rec.is_compaction());
+                    let kept_from = rec.kept_from();
+                    let payload = encode_json(rec)?;
+                    upsert_rec
+                        .execute(params![
+                            idx_i,
+                            rec.id,
+                            seq_i,
+                            role_to_i64(rec.prompt.role),
+                            state_to_i64(rec.state),
+                            is_compaction,
+                            kept_from,
+                            rec.created_at,
+                            payload,
+                        ])
+                        .map_err(|err| err.to_string())?;
+                    if rec.state != State::Writing {
+                        delete_fts.execute([idx_i]).map_err(|err| err.to_string())?;
+                        let body = extract_searchable_text(rec);
+                        if !body.is_empty() {
+                            insert_fts
+                                .execute(params![idx_i, body])
+                                .map_err(|err| err.to_string())?;
+                        }
+                    }
                 }
             }
-        }
 
-        if let Some(m) = meta {
-            let pairs = [
-                ("epoch", m.epoch.clone()),
-                ("seq", m.seq.to_string()),
-                ("row_count", m.row_count.to_string()),
-                ("inbox", encode_json(&m.inbox)?),
-                ("state", encode_json(&m.state)?),
-                ("spent", encode_json(&m.spent)?),
-                ("recovery_count", m.recovery_count.to_string()),
-                ("recovery_window_at", encode_json(&m.recovery_window_at)?),
-            ];
-            for (k, v) in pairs {
-                stmts.push((
-                    "INSERT OR REPLACE INTO meta(key, value) VALUES(?1, ?2)".into(),
-                    vec![SqlVal::Text(k.into()), SqlVal::Text(v)],
-                ));
+            if let Some(m) = meta {
+                let mut upsert_meta = tx
+                    .prepare("INSERT OR REPLACE INTO meta(key, value) VALUES(?1, ?2)")
+                    .map_err(|err| err.to_string())?;
+                for (k, v) in [
+                    ("epoch", m.epoch.clone()),
+                    ("seq", m.seq.to_string()),
+                    ("row_count", m.row_count.to_string()),
+                    ("inbox", encode_json(&m.inbox)?),
+                    ("state", encode_json(&m.state)?),
+                    ("spent", encode_json(&m.spent)?),
+                    ("recovery_count", m.recovery_count.to_string()),
+                    ("recovery_window_at", encode_json(&m.recovery_window_at)?),
+                ] {
+                    upsert_meta
+                        .execute(params![k, v])
+                        .map_err(|err| err.to_string())?;
+                }
             }
-        }
 
-        self.transaction(stmts)
+            tx.commit().map_err(|err| err.to_string())
+        })
     }
 }

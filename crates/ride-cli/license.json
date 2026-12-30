@@ -128,12 +128,6 @@
       "repository": "https://github.com/conradkleinespel/rpassword"
     },
     {
-      "name": "rusqlite",
-      "license": "MIT",
-      "ecosystem": "cargo",
-      "repository": "https://github.com/rusqlite/rusqlite"
-    },
-    {
       "name": "rustls",
       "license": "Apache-2.0 OR ISC OR MIT",
       "ecosystem": "cargo",

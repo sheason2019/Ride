@@ -384,9 +384,10 @@ impl ModuleLoader {
                     continue;
                 }
             };
-            let activation = match self.probe_batch(bus, vec![prepared]).await {
-                Ok(probed) => self.mount_probed_batch(bus, probed).await,
-                Err(err) => Err(err),
+            let activation = if bus.is_mounted(id) {
+                bus.swap(id, prepared).await
+            } else {
+                bus.mount(prepared).await.map(|_| ())
             };
             match activation {
                 Ok(()) => {

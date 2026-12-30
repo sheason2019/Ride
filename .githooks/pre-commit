@@ -44,18 +44,23 @@ fi
 
 # ---- 2. Rust: 4 ride-std + ride-std-ext + ride-js-runtime wasm crates ------
 if [ -z "${WASI_SDK:-}" ]; then
-    common_root=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
-    for cand in "${CARGO_TARGET_DIR:-$root/target}/wasi-sdk-35" "$common_root/target/wasi-sdk-35"; do
-        if [ -d "$cand/share/wasi-sysroot" ]; then
-            export WASI_SDK="$cand"
-            break
-        fi
-    done
+    if [ -n "${WASI_SDK_PATH:-}" ] && [ -d "$WASI_SDK_PATH/share/wasi-sysroot" ]; then
+        export WASI_SDK="$WASI_SDK_PATH"
+    else
+        common_root=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
+        for cand in "${CARGO_TARGET_DIR:-$root/target}/wasi-sdk-35" "$common_root/target/wasi-sdk-35"; do
+            if [ -d "$cand/share/wasi-sysroot" ]; then
+                export WASI_SDK="$cand"
+                break
+            fi
+        done
+    fi
 fi
 if [ -z "${WASI_SDK:-}" ] || [ ! -d "$WASI_SDK/share/wasi-sysroot" ]; then
-    echo "WASI_SDK (wasi-sdk-35+) is required to compile rquickjs-sys for wasm32-wasip3; unpack wasi-sdk-35 into target/wasi-sdk-35 or export WASI_SDK (see BUILD.md)." >&2
+    echo "WASI_SDK (wasi-sdk-35+) is required to compile rquickjs-sys and libsqlite3-sys for wasm32-wasip3; unpack wasi-sdk-35 into target/wasi-sdk-35 or export WASI_SDK (see BUILD.md)." >&2
     exit 1
 fi
+export WASI_SDK_PATH="${WASI_SDK_PATH:-$WASI_SDK}"
 # Single invocation unifies dependency features once and checks all crates in parallel.
 if ! out=$(cargo clippy \
     -p ride-std-agent -p ride-std-provider \

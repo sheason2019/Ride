@@ -680,7 +680,9 @@ impl ReplicaState {
 
 #[cfg(test)]
 mod tests {
-    use super::PeerDb;
+    use super::{HeldReplica, PeerDb, REPLICAS, ReplicaState};
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn close_releases_peer_sqlite_file_lock_immediately() {
@@ -688,6 +690,52 @@ mod tests {
         let conv = dir.join("conversation");
         let db = PeerDb::open_path(&conv.join("conversation.db")).unwrap();
         db.close();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn sync_teardown_flushes_and_closes_peer_replicas() {
+        let dir = std::env::temp_dir().join(format!("ride-peer-teardown-{}", uuid::Uuid::new_v4()));
+        let db_path = dir.join("conversation.db");
+        let db = PeerDb::open_path(&db_path).unwrap();
+        let meta = db.read_meta().unwrap();
+        let inner = Arc::new(Mutex::new(ReplicaState {
+            db,
+            meta,
+            dirty_meta: false,
+            dirty_rows: BTreeMap::new(),
+            dirty_truncate: None,
+            pending_replace_all: false,
+        }));
+        {
+            let mut st = inner.lock().unwrap();
+            st.meta.state = Some(crate::contract::Status::Idle);
+            st.dirty_meta = true;
+        }
+        let held = Arc::new(HeldReplica {
+            inner,
+            flusher: None,
+        });
+        REPLICAS
+            .write()
+            .unwrap()
+            .insert("agent-td".into(), Arc::clone(&held));
+
+        futures::executor::block_on(crate::sync::teardown());
+
+        assert!(
+            REPLICAS.read().unwrap().is_empty(),
+            "teardown must clear static REPLICAS"
+        );
+        assert!(
+            !dir.join("conversation.db-wal").exists(),
+            "closing PeerDb on teardown must checkpoint and remove -wal"
+        );
+        let reopened = PeerDb::open_path(&db_path).unwrap();
+        let meta = reopened.read_meta().unwrap();
+        assert_eq!(meta.state, Some(crate::contract::Status::Idle));
+        reopened.close();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(!dir.exists());
     }

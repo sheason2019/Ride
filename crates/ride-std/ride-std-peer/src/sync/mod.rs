@@ -251,4 +251,5 @@ pub(crate) fn snapshot(agent_id: &str) -> Result<SnapshotReply, Failure> {
 pub(crate) async fn teardown() {
     replica::unselect();
     replica::flush_all().await;
+    replica::clear_replicas();
 }

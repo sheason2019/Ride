@@ -77,16 +77,14 @@ pub(super) async fn mount(bus: &Bus, module: Arc<dyn BusModule>) -> Result<Modul
     if let Err(err) = module.start(&scoped).await {
         return Err(format!("module `{key}` start failed: {err}"));
     }
-    match insert_entry(bus, instance_id, Arc::clone(&module), manifest).await {
+    match insert_entry(bus, instance_id, Arc::clone(&module), manifest, grants).await {
         Ok(placed) => {
             drop(busy);
             Ok(placed)
         }
         Err(err) => {
             drop(busy);
-            let _ = tokio::time::timeout(DRAIN_TIMEOUT, module.drain()).await;
-            let _ = tokio::time::timeout(TEARDOWN_TIMEOUT, module.teardown()).await;
-            module.abort_actor();
+            abort_candidate(&module).await;
             Err(err)
         }
     }
@@ -97,12 +95,18 @@ async fn insert_entry(
     instance_id: u64,
     module: Arc<dyn BusModule>,
     manifest: ModuleManifest,
+    grants: crate::wasm::PermissionGrants,
 ) -> Result<ModuleKey, String> {
     let key = ModuleKey::new(&manifest.id);
-    let grants = module.grants();
-    let pub_tx = spawn_observer_queue(bus, key.clone(), Some(instance_id), Arc::clone(&module));
+    let pub_tx = spawn_observer_queue(
+        bus,
+        key.clone(),
+        Some(instance_id),
+        Arc::clone(&module),
+        &grants,
+    );
     let zenoh_subs = bus
-        .build_decls_for_async(&key, Some(instance_id), &module, &pub_tx)
+        .build_decls_for_async(&key, Some(instance_id), &module, &grants, &pub_tx)
         .await;
     let (retired, _) = tokio::sync::watch::channel(false);
     let mut table = bus.0.table.write().expect("orchestrator lock");
@@ -123,125 +127,10 @@ async fn insert_entry(
     Ok(key)
 }
 
-pub(crate) async fn probe(bus: &Bus, module: &Arc<dyn BusModule>) -> Result<(), String> {
-    let key = module_key_of(module.as_ref());
-    let busy = Busy::mark(bus, &key, Lifecycle::Installing)?;
-    let scoped = bus.scoped_for_module(
-        &key,
-        None,
-        module.manifest().compiled_asyncapi(),
-        &module.grants(),
-    );
-    if let Err(err) = module.start(&scoped).await {
-        return Err(format!("module `{key}` start failed: {err}"));
-    }
-    drop(busy);
-    Ok(())
-}
-
-pub(crate) async fn mount_probed(
-    bus: &Bus,
-    module: Arc<dyn BusModule>,
-) -> Result<ModuleKey, String> {
-    let manifest = module.manifest();
-    let key = module_key_of(module.as_ref());
-    bus.fits(&key)?;
-    let busy = Busy::mark(bus, &key, Lifecycle::Installing)?;
-    let instance_id = next_instance_id();
-    let placed = insert_entry(bus, instance_id, module, manifest).await?;
-    drop(busy);
-    Ok(placed)
-}
-
-fn check_replacement(
-    bus: &Bus,
-    key: &ModuleKey,
-    module: &Arc<dyn BusModule>,
-) -> Result<(), String> {
-    let candidate_key = module_key_of(module.as_ref());
-    if candidate_key != *key {
-        return Err(format!(
-            "replacement is named `{candidate_key}`, not `{key}`"
-        ));
-    }
-    if !bus.is_mounted(key.as_str()) {
-        return Err(format!("module `{key}` is not mounted"));
-    }
-    Ok(())
-}
-
-async fn replace_entry(
-    bus: &Bus,
-    key: &ModuleKey,
-    instance_id: u64,
-    module: Arc<dyn BusModule>,
-    busy: Busy<'_>,
-) -> Result<Arc<dyn BusModule>, String> {
-    let manifest = module.manifest();
-    {
-        let table = bus.0.table.read().expect("orchestrator lock");
-        check_authority_conflict(&table, key, &manifest)?;
-    }
-    let grants = module.grants();
-    let new_pub_tx = spawn_observer_queue(bus, key.clone(), Some(instance_id), Arc::clone(&module));
-    let new_subs = bus
-        .build_decls_for_async(key, Some(instance_id), &module, &new_pub_tx)
-        .await;
-    let (new_retired, _) = tokio::sync::watch::channel(false);
-    let (old, old_retired, old_subs, old_pub_tx) = {
-        let mut table = bus.0.table.write().expect("orchestrator lock");
-        check_authority_conflict(&table, key, &manifest)?;
-        let entry = table
-            .modules
-            .iter_mut()
-            .find(|entry| entry.key == *key)
-            .expect("checked mounted under the busy mark");
-        let old = entry.module.clone();
-        let old_retired = std::mem::replace(&mut entry.retired, new_retired);
-        let old_subs = std::mem::replace(&mut entry.zenoh_subs, new_subs);
-        let old_pub_tx = std::mem::replace(&mut entry.pub_tx, new_pub_tx);
-        entry.instance_id = instance_id;
-        entry.module = module;
-        entry.manifest = manifest;
-        entry.grants = grants;
-        (old, old_retired, old_subs, old_pub_tx)
-    };
-    let pubsub_guards = old_subs.into_values().flat_map(|decl| decl.subs).collect();
-    let _ = old_retired.send_replace(true);
-    bus.0
-        .draining
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .push(DrainingEntry {
-            module: Arc::clone(&old),
-            _pubsub_guards: pubsub_guards,
-            _pub_tx: old_pub_tx,
-        });
-    drop(busy);
-    Ok(old)
-}
-
-async fn finish_swap(
-    bus: &Bus,
-    key: &ModuleKey,
-    instance_id: u64,
-    module: Arc<dyn BusModule>,
-    busy: Busy<'_>,
-) -> Result<(), String> {
-    let old = match replace_entry(bus, key, instance_id, Arc::clone(&module), busy).await {
-        Ok(old) => old,
-        Err(err) => {
-            let _ = tokio::time::timeout(DRAIN_TIMEOUT, module.drain()).await;
-            let _ = tokio::time::timeout(TEARDOWN_TIMEOUT, module.teardown()).await;
-            module.abort_actor();
-            return Err(err);
-        }
-    };
-    let bus_retire = bus.clone();
-    let module_name = key.to_string();
-    crate::zenoh_proto::wasm_executor()
-        .spawn(async move { retire(bus_retire, module_name, old).await });
-    Ok(())
+async fn abort_candidate(module: &Arc<dyn BusModule>) {
+    let _ = tokio::time::timeout(DRAIN_TIMEOUT, module.drain()).await;
+    let _ = tokio::time::timeout(TEARDOWN_TIMEOUT, module.teardown()).await;
+    module.abort_actor().await;
 }
 
 pub(super) async fn swap(
@@ -249,30 +138,89 @@ pub(super) async fn swap(
     key: &ModuleKey,
     module: Arc<dyn BusModule>,
 ) -> Result<(), String> {
-    check_replacement(bus, key, &module)?;
+    let candidate_key = module_key_of(module.as_ref());
+    if candidate_key != *key {
+        return Err(format!(
+            "replacement is named `{candidate_key}`, not `{key}`"
+        ));
+    }
     let busy = Busy::mark(bus, key, Lifecycle::Installing)?;
+    let manifest = module.manifest();
+    let detached = {
+        let mut table = bus.0.table.write().expect("orchestrator lock");
+        check_authority_conflict(&table, key, &manifest).and_then(|()| {
+            table
+                .modules
+                .iter()
+                .position(|entry| entry.key == *key)
+                .map(|pos| table.modules.remove(pos))
+                .ok_or_else(|| format!("module `{key}` is not mounted"))
+        })
+    }?;
+    let pubsub_guards = detached
+        .zenoh_subs
+        .into_values()
+        .flat_map(|decl| decl.subs)
+        .collect();
+    let _ = detached.retired.send_replace(true);
+    let old = detached.module;
+    let old_manifest = detached.manifest;
+    let old_grants = detached.grants;
+    bus.0
+        .draining
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(DrainingEntry {
+            module: Arc::clone(&old),
+            _pubsub_guards: pubsub_guards,
+            _pub_tx: detached.pub_tx,
+        });
+    // Retire the outgoing instance completely (drain in-flight calls, run
+    // teardown, drop its Store and close all WASI `/module` SQLite handles)
+    // before starting the replacement, so two instances never touch
+    // `/module/*.db` concurrently under `unix-none`.
+    retire_instance(bus, key.as_str(), Arc::clone(&old)).await;
+
     let instance_id = next_instance_id();
+    let grants = module.grants();
     let scoped = bus.scoped_for_module(
         key,
         Some(instance_id),
-        module.manifest().compiled_asyncapi(),
-        &module.grants(),
+        manifest.compiled_asyncapi(),
+        &grants,
     );
-    if let Err(err) = module.start(&scoped).await {
-        return Err(format!("module `{key}` start failed: {err}"));
+    let result = match module.start(&scoped).await {
+        Ok(()) => insert_entry(bus, instance_id, Arc::clone(&module), manifest, grants).await,
+        Err(err) => Err(format!("module `{key}` start failed: {err}")),
+    };
+    if let Err(err) = result {
+        abort_candidate(&module).await;
+        let old_id = next_instance_id();
+        let old_scoped = bus.scoped_for_module(
+            key,
+            Some(old_id),
+            old_manifest.compiled_asyncapi(),
+            &old_grants,
+        );
+        match old.start(&old_scoped).await {
+            Ok(()) => {
+                if let Err(re_err) =
+                    insert_entry(bus, old_id, Arc::clone(&old), old_manifest, old_grants).await
+                {
+                    eprintln!("module `{key}` rollback mount failed: {re_err}");
+                    abort_candidate(&old).await;
+                }
+            }
+            Err(re_err) => {
+                eprintln!("module `{key}` rollback start failed: {re_err}");
+                abort_candidate(&old).await;
+            }
+        }
+        drop(busy);
+        return Err(err);
     }
-    finish_swap(bus, key, instance_id, module, busy).await
-}
-
-pub(crate) async fn swap_probed(
-    bus: &Bus,
-    key: &ModuleKey,
-    module: Arc<dyn BusModule>,
-) -> Result<(), String> {
-    check_replacement(bus, key, &module)?;
-    let busy = Busy::mark(bus, key, Lifecycle::Installing)?;
-    let instance_id = next_instance_id();
-    finish_swap(bus, key, instance_id, module, busy).await
+    drop(busy);
+    Ok(())
 }
 
 pub(super) async fn unmount(bus: &Bus, key: &ModuleKey) -> Result<(), String> {
@@ -285,19 +233,20 @@ pub(super) async fn unmount(bus: &Bus, key: &ModuleKey) -> Result<(), String> {
         table.modules.remove(at)
     };
     let _ = removed.retired.send_replace(true);
+    let old = removed.module;
+    drop(removed.zenoh_subs);
+    drop(removed.pub_tx);
+    retire_instance(bus, key.as_str(), old).await;
     drop(busy);
-    retire(bus.clone(), key.to_string(), removed.module).await;
     Ok(())
 }
 
-async fn retire(bus: Bus, name: String, module: Arc<dyn BusModule>) {
-    let key = module_key_of(module.as_ref());
-    let _busy = Busy::mark(&bus, &key, Lifecycle::Draining).ok();
+async fn retire_instance(bus: &Bus, name: &str, module: Arc<dyn BusModule>) {
     if tokio::time::timeout(DRAIN_TIMEOUT, module.drain())
         .await
         .is_err()
     {
-        eprintln!("module `{name}` did not drain within {DRAIN_TIMEOUT:?}; aborting its calls");
+        eprintln!("module `{name}` did not drain within {DRAIN_TIMEOUT:?}; tearing down");
     }
     match tokio::time::timeout(TEARDOWN_TIMEOUT, module.teardown()).await {
         Ok(Some(Err(err))) => eprintln!("module `{name}` teardown failed: {err}"),
@@ -306,7 +255,7 @@ async fn retire(bus: Bus, name: String, module: Arc<dyn BusModule>) {
             eprintln!(
                 "module `{name}` did not tear down within {TEARDOWN_TIMEOUT:?}; aborting actor"
             );
-            module.abort_actor();
+            module.abort_actor().await;
         }
     }
     let mut draining = bus
@@ -438,15 +387,27 @@ async fn handle_gather_query(
     }
 }
 
+pub(super) struct PatternTarget<'a> {
+    pub(super) key: &'a ModuleKey,
+    pub(super) instance_id: Option<u64>,
+    pub(super) module: &'a Arc<dyn BusModule>,
+    pub(super) grants: &'a crate::wasm::PermissionGrants,
+    pub(super) pub_tx: &'a mpsc::UnboundedSender<Delivery>,
+}
+
 async fn declare_one_pattern(
     bus: Bus,
-    key: ModuleKey,
-    instance_id: Option<u64>,
-    module: Arc<dyn BusModule>,
-    pub_tx: mpsc::UnboundedSender<Delivery>,
+    target: (
+        ModuleKey,
+        Option<u64>,
+        Arc<dyn BusModule>,
+        crate::wasm::PermissionGrants,
+        mpsc::UnboundedSender<Delivery>,
+    ),
     pat: String,
     include_gather: bool,
 ) -> Option<(String, PatternDecl)> {
+    let (key, instance_id, module, grants, pub_tx) = target;
     let session = (*bus.0.session).clone();
     let node_seg = bus.0.node_seg.clone();
     let role = bus.role();
@@ -543,7 +504,7 @@ async fn declare_one_pattern(
                     &key,
                     instance_id,
                     module.manifest().compiled_asyncapi(),
-                    &module.grants(),
+                    &grants,
                 )
             };
             let origins: &[(_, bool)] = if role == NodeRole::Central && !local_only {
@@ -591,10 +552,7 @@ async fn declare_one_pattern(
 
 pub(super) async fn declare_patterns_async(
     bus: &Bus,
-    key: &ModuleKey,
-    instance_id: Option<u64>,
-    module: &Arc<dyn BusModule>,
-    pub_tx: &mpsc::UnboundedSender<Delivery>,
+    target: PatternTarget<'_>,
     patterns: impl IntoIterator<Item = String>,
     include_gather: bool,
 ) -> HashMap<String, PatternDecl> {
@@ -609,10 +567,13 @@ pub(super) async fn declare_patterns_async(
     let decls = futures::future::join_all(list.into_iter().map(|pat| {
         declare_one_pattern(
             bus.clone(),
-            key.clone(),
-            instance_id,
-            Arc::clone(module),
-            pub_tx.clone(),
+            (
+                target.key.clone(),
+                target.instance_id,
+                Arc::clone(target.module),
+                target.grants.clone(),
+                target.pub_tx.clone(),
+            ),
             pat,
             include_gather,
         )
@@ -623,10 +584,7 @@ pub(super) async fn declare_patterns_async(
 
 pub(super) fn declare_patterns(
     bus: &Bus,
-    key: &ModuleKey,
-    instance_id: Option<u64>,
-    module: &Arc<dyn BusModule>,
-    pub_tx: &mpsc::UnboundedSender<Delivery>,
+    target: PatternTarget<'_>,
     patterns: Vec<String>,
     include_gather: bool,
 ) -> HashMap<String, PatternDecl> {
@@ -634,16 +592,21 @@ pub(super) fn declare_patterns(
         return HashMap::new();
     }
     let bus = bus.clone();
-    let key = key.clone();
-    let module = Arc::clone(module);
-    let pub_tx = pub_tx.clone();
+    let key = target.key.clone();
+    let instance_id = target.instance_id;
+    let module = Arc::clone(target.module);
+    let grants = target.grants.clone();
+    let pub_tx = target.pub_tx.clone();
     run_zenoh_sync(async move {
         declare_patterns_async(
             &bus,
-            &key,
-            instance_id,
-            &module,
-            &pub_tx,
+            PatternTarget {
+                key: &key,
+                instance_id,
+                module: &module,
+                grants: &grants,
+                pub_tx: &pub_tx,
+            },
             patterns,
             include_gather,
         )
