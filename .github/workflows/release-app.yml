@@ -509,10 +509,11 @@ jobs:
             echo "No channel manifests to publish"
             exit 0
           fi
+          obj_fmt=$(git rev-parse --show-object-format)
           rm -rf /tmp/updater-repo
           mkdir -p /tmp/updater-repo
           cd /tmp/updater-repo
-          git init -b updater
+          git init --object-format="$obj_fmt" -b updater
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
