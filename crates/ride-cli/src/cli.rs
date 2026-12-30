@@ -135,7 +135,7 @@ impl Cli {
 
     async fn reload() -> Result<(), Box<dyn std::error::Error>> {
         let paths = ride_kernel::host::RidePaths::default();
-        let peer = ride_kernel::MqClient::for_home(None, &paths)?;
+        let peer = ride_kernel::ZenohRpc::for_home(None, &paths)?;
         let raw = peer
             .request_targeted(
                 ride_kernel::KERNEL_CONFIG_RELOAD_CHANNEL,

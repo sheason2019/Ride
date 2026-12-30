@@ -4,7 +4,9 @@
 use crate::config::{ProvidersConfig, load_config, reload_shared_config, save_config};
 use crate::contract::{CatalogResponse, ProvidersApplyResponse, ProvidersRequest, PublicModel};
 use crate::contract::{Effort, ModelConfig, ProviderConfig};
-use crate::ride::kernel::bus::{self, Delivery, PublishOptions, PublishTarget};
+use crate::ride::kernel::bus::{
+    self, CongestionControl, Delivery, Priority, PublishOptions, PublishTarget,
+};
 use serde::Deserialize;
 use std::sync::{Arc, LazyLock, RwLock};
 
@@ -38,6 +40,9 @@ impl ProviderState {
                 PublishOptions {
                     target: PublishTarget::Broadcast,
                     ordering_key: None,
+                    congestion: CongestionControl::Block,
+                    priority: Priority::InteractiveHigh,
+                    express: false,
                     trace_id: None,
                 },
             )

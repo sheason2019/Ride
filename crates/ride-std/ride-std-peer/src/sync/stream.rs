@@ -1,4 +1,4 @@
-//! Peer-side conversation sync loop backed by MQ pub/sub
+//! Peer-side conversation sync loop backed by Zenoh pub/sub
 //! (`#events/live/<agent_id>`), unary `#events/catchup`, and `#events/page`.
 
 use std::collections::BTreeSet;

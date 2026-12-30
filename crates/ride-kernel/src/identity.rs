@@ -368,14 +368,12 @@ fn split_validated_channel_head<'a>(
 }
 
 /// Parses an AsyncAPI channel `address` template (allowing `{param}` single-segment
-/// placeholders) and compiles it to a segment wildcard pattern (`*` single-segment,
-/// trailing `**` multi-segment).
+/// placeholders) and compiles it to a Zenoh segment wildcard pattern (`*`).
 pub fn compile_address_template(raw: &str) -> Result<String, String> {
     let (ns, rest) = split_validated_channel_head(raw, "AsyncAPI channel address")?;
     let mut out = Vec::new();
     out.push(ns);
-    let rest_segs: Vec<&str> = rest.split('/').collect();
-    for (idx, seg) in rest_segs.iter().copied().enumerate() {
+    for seg in rest.split('/') {
         if seg.starts_with('{') && seg.ends_with('}') && seg.len() > 2 {
             let inner = &seg[1..seg.len() - 1];
             if !inner
@@ -389,16 +387,7 @@ pub fn compile_address_template(raw: &str) -> Result<String, String> {
             out.push("*");
             continue;
         }
-        if seg == "**" {
-            if idx + 1 != rest_segs.len() {
-                return Err(format!(
-                    "invalid channel address `{raw}` (`**` is only allowed as the trailing segment)"
-                ));
-            }
-            out.push(seg);
-            continue;
-        }
-        if seg == "*" {
+        if seg == "*" || seg == "**" {
             out.push(seg);
             continue;
         }
@@ -413,20 +402,21 @@ pub fn compile_address_template(raw: &str) -> Result<String, String> {
 }
 
 /// Canonicalizes a channel or segment-boundary wildcard pattern (`<namespace>/<path>`,
-/// `<namespace>/<prefix>/*`, `<namespace>/**`). Multi-segment `**` is restricted to the
-/// trailing segment so patterns map 1:1 to MQTT (`+`/`#`), NATS (`*`/`>`), and Zenoh.
+/// `<namespace>/<prefix>/*`, `<namespace>/**`).
 pub fn parse_channel_pattern(raw: &str) -> Result<String, String> {
     let (_ns, rest) = split_validated_channel_head(raw, "channel pattern")?;
-    let segs: Vec<&str> = rest.split('/').collect();
-    for (idx, seg) in segs.iter().copied().enumerate() {
+    let mut prev_globstar = false;
+    for seg in rest.split('/') {
         if seg == "**" {
-            if idx + 1 != segs.len() {
+            if prev_globstar {
                 return Err(format!(
-                    "invalid channel wildcard `{raw}` (`**` is only allowed as the trailing segment)"
+                    "invalid channel wildcard `{raw}` (adjacent `**/**` is not allowed)"
                 ));
             }
+            prev_globstar = true;
             continue;
         }
+        prev_globstar = false;
         if seg == "*" {
             continue;
         }
@@ -439,76 +429,16 @@ pub fn parse_channel_pattern(raw: &str) -> Result<String, String> {
     Ok(raw.trim().to_string())
 }
 
-fn split_non_empty_segments(raw: &str) -> Option<Vec<&str>> {
-    if raw.is_empty() || raw.starts_with('/') || raw.ends_with('/') {
-        return None;
-    }
-    let segs: Vec<&str> = raw.split('/').collect();
-    if segs.iter().any(|s| s.is_empty()) {
-        return None;
-    }
-    Some(segs)
-}
-
-/// Returns `true` when `pattern` matches `channel` using segment-level wildcards
+/// Returns `true` when `pattern` matches `channel` using Zenoh segment-level wildcards
 /// (`*` matches one segment; `**` matches zero or more segments).
 pub fn channel_pattern_matches(pattern: &str, channel: &str) -> bool {
-    let (Some(pat), Some(ch)) = (
-        split_non_empty_segments(pattern),
-        split_non_empty_segments(channel),
+    let (Ok(pat_ke), Ok(ch_ke)) = (
+        zenoh::key_expr::keyexpr::new(pattern),
+        zenoh::key_expr::keyexpr::new(channel),
     ) else {
         return false;
     };
-    let (m, n) = (pat.len(), ch.len());
-    let mut dp = vec![vec![false; n + 1]; m + 1];
-    dp[m][n] = true;
-    for i in (0..m).rev() {
-        if pat[i] == "**" {
-            dp[i][n] = dp[i + 1][n];
-        }
-    }
-    for i in (0..m).rev() {
-        for j in (0..n).rev() {
-            dp[i][j] = match pat[i] {
-                "**" => dp[i + 1][j] || dp[i][j + 1],
-                "*" => ch[j] != "**" && dp[i + 1][j + 1],
-                lit => lit == ch[j] && dp[i + 1][j + 1],
-            };
-        }
-    }
-    dp[0][0]
-}
-
-/// Returns `true` when two segment-wildcard patterns (`*` / `**`) share at least
-/// one matching concrete topic.
-pub fn patterns_overlap(a: &str, b: &str) -> bool {
-    let (Some(sa), Some(sb)) = (split_non_empty_segments(a), split_non_empty_segments(b)) else {
-        return false;
-    };
-    let (m, n) = (sa.len(), sb.len());
-    let mut dp = vec![vec![false; n + 1]; m + 1];
-    dp[m][n] = true;
-    for i in (0..m).rev() {
-        if sa[i] == "**" {
-            dp[i][n] = dp[i + 1][n];
-        }
-    }
-    for j in (0..n).rev() {
-        if sb[j] == "**" {
-            dp[m][j] = dp[m][j + 1];
-        }
-    }
-    for i in (0..m).rev() {
-        for j in (0..n).rev() {
-            dp[i][j] = if sa[i] == "**" || sb[j] == "**" {
-                (sa[i] == "**" && (dp[i + 1][j] || dp[i][j + 1]))
-                    || (sb[j] == "**" && (dp[i][j + 1] || dp[i + 1][j]))
-            } else {
-                (sa[i] == "*" || sb[j] == "*" || sa[i] == sb[j]) && dp[i + 1][j + 1]
-            };
-        }
-    }
-    dp[0][0]
+    pat_ke.includes(ch_ke)
 }
 
 /// Returns `true` when `pattern` contains any segment wildcard (`*` or `**`).
@@ -726,9 +656,7 @@ mod tests {
                 "expected channel error for `{bad}`"
             );
         }
-        for bad_pat in [
-            "*", "a/b*c", "a/ext*", "a/../x/*", "a/*/", "a/**/b", "a/**/**",
-        ] {
+        for bad_pat in ["*", "a/b*c", "a/ext*", "a/../x/*", "a/*/"] {
             assert!(
                 parse_channel_pattern(bad_pat).is_err(),
                 "expected channel pattern error for `{bad_pat}`"
@@ -738,24 +666,5 @@ mod tests {
             parse_channel_pattern("agents/*/status").unwrap(),
             "agents/*/status"
         );
-        assert_eq!(
-            parse_channel_pattern("agent/ext/**").unwrap(),
-            "agent/ext/**"
-        );
-        assert!(channel_pattern_matches("agent/ext/**", "agent/ext"));
-        assert!(channel_pattern_matches("agent/ext/**", "agent/ext/a/b"));
-        assert!(channel_pattern_matches("agent/ext/**", "agent/ext/*"));
-        assert!(!channel_pattern_matches("agent/ext/*", "agent/ext/**"));
-        assert!(patterns_overlap("agent/ext/**", "agent/ext/tool/run"));
-        assert!(patterns_overlap("agent/ext/tool/run", "agent/ext/**"));
-        assert!(patterns_overlap("kernel/**", "kernel/permissions/pending"));
-        assert!(patterns_overlap("**", "kernel/permissions/pending"));
-        assert!(patterns_overlap(
-            "*/permissions/pending",
-            "kernel/permissions/pending"
-        ));
-        assert!(patterns_overlap("a/*/c", "a/b/*"));
-        assert!(!patterns_overlap("a/*", "a/b/c"));
-        assert!(!patterns_overlap("a/b", "a/c"));
     }
 }

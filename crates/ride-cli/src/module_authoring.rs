@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use clap::{ArgGroup, Args};
 use ride_kernel::module::channel::ModuleOp;
 use ride_kernel::module::{oci, pack_module_dir_to_oci_tar_with_digest_and_cache, safe_relative};
-use ride_kernel::{ModuleManifest, ModuleRpcExt, MqClient, RidePaths, storage_key};
+use ride_kernel::{ModuleManifest, ModuleRpcExt, RidePaths, ZenohRpc, storage_key};
 use serde_json::{Value, json};
 
 #[derive(Debug, Args)]
@@ -295,7 +295,7 @@ pub fn check_local_dir(
 pub async fn run_check(
     paths: &RidePaths,
     args: &CheckArgs,
-    peer: Option<&MqClient>,
+    peer: Option<&ZenohRpc>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     ensure_dir_oci_deps(paths, &args.dir, false).await?;
     let (mut report, bundled_manifest) = check_local_dir(paths, &args.dir, args.manifest_only)?;
@@ -374,7 +374,7 @@ pub async fn run_check(
 
 pub async fn run_probe(
     args: &ProbeArgs,
-    peer: &MqClient,
+    peer: &ZenohRpc,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let op = if let Some(channel) = &args.channel {
         ModuleOp::BusProbe {
@@ -420,7 +420,7 @@ pub async fn run_probe(
     Ok(())
 }
 
-pub async fn run_logs(args: &LogsArgs, peer: &MqClient) -> Result<(), Box<dyn std::error::Error>> {
+pub async fn run_logs(args: &LogsArgs, peer: &ZenohRpc) -> Result<(), Box<dyn std::error::Error>> {
     let reply = peer
         .call_module_op(ModuleOp::ReadLogs {
             package_id: args.id.clone(),
@@ -502,7 +502,7 @@ pub async fn run_bundle(
 pub async fn run_manifest(
     paths: &RidePaths,
     args: &ManifestArgs,
-    peer: Option<&MqClient>,
+    peer: Option<&ZenohRpc>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let trimmed = args.id.trim();
     if trimmed.starts_with("oci://") {
@@ -526,7 +526,7 @@ pub async fn run_manifest(
 
 pub async fn run_export(
     args: &ExportArgs,
-    peer: &MqClient,
+    peer: &ZenohRpc,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if args.dir.exists() {
         if !args.dir.is_dir() {

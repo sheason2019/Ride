@@ -2,7 +2,7 @@
 //! identity types, kernel channel identifiers, and shared SHA-256 / TLS helpers.
 //!
 //! Nothing in this module may depend on higher kernel layers (`host`, `storage`,
-//! `auth`, `mq`, `wasm`, `shared_*`, `module`, `runtime`).
+//! `auth`, `zenoh_proto`, `wasm`, `shared_*`, `zenoh_net`, `module`, `runtime`).
 
 use std::fmt;
 use std::path::PathBuf;
@@ -16,7 +16,7 @@ pub const PROTOCOL_VERSION: &str = "0.1.2";
 /// The WIT interface every isomorphic module implements as its entry point.
 pub const MODULE_GUEST_IFACE: &str = "ride:kernel/module-guest@0.1.2";
 
-/// Default TCP port for the central HTTP/MQ gateway.
+/// Default TCP port for the central Zenoh router.
 pub const DEFAULT_PORT: u16 = 17433;
 
 /// Reserved origin for kernel-owned bus and network channels.
@@ -48,14 +48,14 @@ pub const VIRTUAL_HOST_ENV: &str = "kernel/host/env";
 pub const VIRTUAL_CLIPBOARD_READ: &str = "kernel/clipboard/read";
 pub const VIRTUAL_CLIPBOARD_WRITE: &str = "kernel/clipboard/write";
 
-/// Local notification published when the MQ link transitions to connected.
+/// Local notification published when the Zenoh link transitions to connected.
 pub const LINK_UP_CHANNEL: &str = "kernel/link/up";
 
 pub(crate) fn default_protocol() -> String {
     PROTOCOL_VERSION.to_string()
 }
 
-/// Install the `ring` provider as the process-wide rustls default. TLS
+/// Install the `ring` provider as the process-wide rustls default. Zenoh TLS/QUIC
 /// transports and OCI clients read it via `CryptoProvider::get_default()`;
 /// idempotent across calls.
 pub fn ensure_rustls_provider() {

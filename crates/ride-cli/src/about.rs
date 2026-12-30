@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use clap::Args;
 use ride_kernel::{
-    AboutGatherWarning, AboutReport, CentralAboutInfo, ModuleRpcExt, MqClient, RidePaths,
+    AboutGatherWarning, AboutReport, CentralAboutInfo, ModuleRpcExt, RidePaths, ZenohRpc,
     about::build_about_report, standard_license_text,
 };
 
@@ -83,7 +83,7 @@ impl AboutArgs {
         if !self.offline {
             let paths = self.home.clone().map(RidePaths::new).unwrap_or_default();
             let explicit_url = self.url.is_some();
-            let peer = match MqClient::for_home(self.url.clone(), &paths) {
+            let peer = match ZenohRpc::for_home(self.url.clone(), &paths) {
                 Ok(peer) => Some(peer),
                 Err(err) if explicit_url => return Err(err.reason().into()),
                 Err(err) => {

@@ -1,30 +1,40 @@
-//! Peer-side MQ session supervisor managing transport link monitoring,
-//! bidirectional readiness probes, automatic reconnect, embedded Central
-//! takeover, and Bearer-authenticated HTTP blob fetches.
+//! Peer-side Zenoh session managing `/zenoh` WebSocket tunnel, `auth_usrpwd`
+//! link monitoring, automatic reconnect, and Bearer-authenticated HTTP blob fetches.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use futures::future::BoxFuture;
 use tokio::sync::{Notify, watch};
 use tokio::task::AbortHandle;
+use zenoh::sample::SampleKind;
+
+use futures::future::BoxFuture;
 
 use crate::auth::PeerCredential;
 use crate::foundation::{KernelError, LINK_UP_CHANNEL, ModuleKey};
-use crate::locator::locator_is_loopback;
+use crate::locator::{locator_is_loopback, normalize_locator};
 use crate::wasm::{Bus, PublishOptions};
-
-use super::http_server::fetch_verified_http_blob;
-use super::protocol::{CENTRAL_NODE_SEG, PublishTarget};
-use super::{
-    MqBackend, MqLink, MqTransport, OpenedPeerMq, PeerTransportEvent, PeerTransportWatcher,
-    default_mq_backend,
+use crate::zenoh_proto::{
+    NetworkLink, PublishTarget, ZenohGuard, build_peer_config, classify_zenoh_connect_error,
 };
+
+use super::ws_tunnel::{WsZenohTunnel, fetch_verified_http_blob};
 
 pub(crate) type TakeoverHook = Arc<dyn Fn(String) -> BoxFuture<'static, ()> + Send + Sync>;
 
 const LINK_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
 const BLOB_TIMEOUT: Duration = Duration::from_secs(180);
+const RETRY_INIT_MS: u64 = 250;
+const LOOPBACK_RETRY_MAX_MS: u64 = 500;
+const RETRY_MAX_MS: u64 = 4_000;
+
+pub struct OpenedPeerSession {
+    pub session: Option<zenoh::Session>,
+    pub initial_err: Option<KernelError>,
+    pub locator: String,
+    pub credential: PeerCredential,
+    tunnel: Option<WsZenohTunnel>,
+}
 
 struct PeerTasks {
     handles: Vec<AbortHandle>,
@@ -38,9 +48,9 @@ impl Drop for PeerTasks {
     }
 }
 
-pub struct MqPeer {
-    transport: Option<Arc<dyn MqTransport>>,
-    watcher: Option<Arc<dyn PeerTransportWatcher>>,
+pub struct ZenohPeer {
+    session: Option<ZenohGuard<zenoh::Session>>,
+    _tunnel: Option<WsZenohTunnel>,
     locator: String,
     credential: PeerCredential,
     peer_uid: String,
@@ -51,27 +61,99 @@ pub struct MqPeer {
     tasks: Mutex<PeerTasks>,
 }
 
-impl MqPeer {
-    /// Opens the single peer MQ transport before `Bus` is constructed.
+impl ZenohPeer {
+    /// Opens the single peer `zenoh::Session` for a Peer node over a local
+    /// `/zenoh` WebSocket tunnel before `Bus` is constructed.
     pub async fn open_session(
         locator: &str,
         credential: &PeerCredential,
-    ) -> Result<OpenedPeerMq, String> {
-        let backend = default_mq_backend().map_err(|err| err.to_string())?;
-        Self::open_session_with(backend.as_ref(), locator, credential).await
-    }
-
-    pub async fn open_session_with(
-        backend: &dyn MqBackend,
-        locator: &str,
-        credential: &PeerCredential,
-    ) -> Result<OpenedPeerMq, String> {
-        backend.open_peer(locator, credential).await
+    ) -> Result<OpenedPeerSession, String> {
+        let normalized = normalize_locator(locator)?;
+        let auth = match credential.peer_auth() {
+            Ok(auth) => auth,
+            Err(err) => {
+                return Ok(OpenedPeerSession {
+                    session: None,
+                    initial_err: Some(err),
+                    locator: normalized,
+                    credential: credential.clone(),
+                    tunnel: None,
+                });
+            }
+        };
+        let bearer_token = match credential.bearer_token() {
+            Ok(token) => token,
+            Err(err) => {
+                return Ok(OpenedPeerSession {
+                    session: None,
+                    initial_err: Some(err),
+                    locator: normalized,
+                    credential: credential.clone(),
+                    tunnel: None,
+                });
+            }
+        };
+        let tunnel = WsZenohTunnel::start(&normalized, bearer_token).await?;
+        let retry_max_ms = if locator_is_loopback(&normalized) {
+            LOOPBACK_RETRY_MAX_MS
+        } else {
+            RETRY_MAX_MS
+        };
+        let cfg_probe = build_peer_config(
+            tunnel.local_locator(),
+            &auth,
+            0,
+            true,
+            RETRY_INIT_MS,
+            retry_max_ms,
+        )?;
+        match zenoh::open(cfg_probe).await {
+            Ok(session) => Ok(OpenedPeerSession {
+                session: Some(session),
+                initial_err: None,
+                locator: normalized,
+                credential: credential.clone(),
+                tunnel: Some(tunnel),
+            }),
+            Err(err) => {
+                let classified = classify_zenoh_connect_error(
+                    &normalized,
+                    &err.to_string(),
+                    tunnel.last_http_status(),
+                )
+                .await;
+                if classified.is_unauthorized() {
+                    return Ok(OpenedPeerSession {
+                        session: None,
+                        initial_err: Some(classified),
+                        locator: normalized,
+                        credential: credential.clone(),
+                        tunnel: None,
+                    });
+                }
+                let cfg_bg = build_peer_config(
+                    tunnel.local_locator(),
+                    &auth,
+                    0,
+                    false,
+                    RETRY_INIT_MS,
+                    retry_max_ms,
+                )?;
+                let session = zenoh::open(cfg_bg).await.ok();
+                Ok(OpenedPeerSession {
+                    session,
+                    initial_err: None,
+                    locator: normalized,
+                    credential: credential.clone(),
+                    tunnel: Some(tunnel),
+                })
+            }
+        }
     }
 
     pub async fn attach(
         bus: Bus,
-        opened: OpenedPeerMq,
+        opened: OpenedPeerSession,
         peer_uid: String,
         takeover: Option<TakeoverHook>,
     ) -> Arc<Self> {
@@ -79,8 +161,8 @@ impl MqPeer {
         let (linked_tx, _) = watch::channel(false);
         let (error_tx, _) = watch::channel(initial_err.clone());
         let peer = Arc::new(Self {
-            transport: opened.transport,
-            watcher: opened.watcher,
+            session: opened.session.map(ZenohGuard::new),
+            _tunnel: opened.tunnel,
             locator: opened.locator,
             credential: opened.credential,
             peer_uid,
@@ -92,7 +174,7 @@ impl MqPeer {
                 handles: Vec::new(),
             }),
         });
-        let link: Arc<dyn MqLink> = peer.clone();
+        let link: Arc<dyn NetworkLink> = peer.clone();
         bus.attach_link(Arc::downgrade(&link));
         let sup = spawn_supervisor(Arc::clone(&peer), bus, initial_err);
         peer.tasks
@@ -105,6 +187,10 @@ impl MqPeer {
 
     pub fn locator(&self) -> &str {
         &self.locator
+    }
+
+    pub(crate) fn current_session(&self) -> Option<zenoh::Session> {
+        self.session.as_ref().map(|guard| (**guard).clone())
     }
 
     pub fn peer_uid(&self) -> &str {
@@ -197,16 +283,18 @@ impl MqPeer {
             handle.abort();
         }
         self.linked_tx.send_replace(false);
-        if let Some(transport) = &self.transport {
-            transport.close().await;
+        if let Some(guard) = &self.session {
+            let _ = guard.close().await;
         }
     }
 
-    async fn current_epoch(&self) -> Option<String> {
-        match &self.watcher {
-            Some(watcher) => watcher.current_epoch().await,
-            None => None,
-        }
+    async fn router_zid(&self) -> Option<zenoh::session::ZenohId> {
+        let session = self.current_session()?;
+        session.info().routers_zid().await.next()
+    }
+
+    async fn has_router(&self) -> bool {
+        self.router_zid().await.is_some()
     }
 
     async fn publish_link_event(&self, bus: &Bus, channel: &str, payload: Vec<u8>) {
@@ -219,7 +307,7 @@ impl MqPeer {
                 PublishOptions {
                     target: PublishTarget::Local,
                     ordering_key: Some(self.peer_uid.clone()),
-                    trace_id: None,
+                    ..Default::default()
                 },
             )
             .await;
@@ -241,66 +329,76 @@ impl MqPeer {
     }
 }
 
-pub(crate) fn is_terminal_probe_error(err: &KernelError) -> bool {
+fn is_terminal_probe_error(err: &KernelError) -> bool {
     !matches!(
         err,
         KernelError::Timeout(_) | KernelError::Unavailable(_) | KernelError::Transport(_)
     )
 }
 
-fn spawn_supervisor(peer: Arc<MqPeer>, bus: Bus, initial_err: Option<KernelError>) -> AbortHandle {
+fn spawn_supervisor(
+    peer: Arc<ZenohPeer>,
+    bus: Bus,
+    initial_err: Option<KernelError>,
+) -> AbortHandle {
     tokio::spawn(async move {
         if let Some(err) = initial_err {
             peer.report_error(err);
             return;
         }
-        let Some(watcher) = peer.watcher.clone() else {
+        let Some(session) = peer.current_session() else {
             return;
         };
-        let Some(rpc) = bus.rpc_endpoint() else {
-            return;
-        };
-        if peer.current_epoch().await.is_none() {
+        if !peer.has_router().await {
             maybe_takeover_embedded(&peer).await;
         }
-        let mut connected_epoch: Option<String> = None;
+        let Ok(events) = session
+            .info()
+            .transport_events_listener()
+            .history(true)
+            .with(flume::bounded(64))
+            .await
+        else {
+            return;
+        };
+        let mut connected_router: Option<zenoh::session::ZenohId> = None;
         loop {
-            match peer.current_epoch().await {
+            match peer.router_zid().await {
                 None => {
-                    connected_epoch = None;
+                    connected_router = None;
                     if peer.mark_disconnected() {
                         maybe_takeover_embedded(&peer).await;
                     }
                 }
-                Some(epoch) if !peer.is_linked() || connected_epoch.as_deref() != Some(&epoch) => {
+                Some(zid) if !peer.is_linked() || connected_router != Some(zid) => {
                     if peer
                         .last_error()
                         .as_ref()
                         .is_some_and(is_terminal_probe_error)
                     {
-                        connected_epoch = None;
+                        connected_router = None;
                     } else {
                         if peer.is_linked() {
                             peer.mark_disconnected();
                         }
-                        // Verify Central's MQ RPC subscriptions are actually
-                        // bidirectional before advertising `linked = true`.
-                        match rpc
-                            .probe_ready(CENTRAL_NODE_SEG, Duration::from_secs(2))
+                        // Verify Central's queryables are actually routable over this
+                        // transport before advertising `linked = true`, avoiding
+                        // post-OpenAck 0-reply races in Zenoh 1.10.
+                        match crate::zenoh_proto::query_info_ready(&session, Duration::from_secs(2))
                             .await
                         {
                             Ok(_) => {
-                                if let Some(live_epoch) = peer.current_epoch().await {
-                                    connected_epoch = Some(live_epoch);
+                                if let Some(live_zid) = peer.router_zid().await {
+                                    connected_router = Some(live_zid);
                                     peer.mark_connected(&bus).await;
                                 }
                             }
                             Err(err) if is_terminal_probe_error(&err) => {
-                                connected_epoch = None;
+                                connected_router = None;
                                 peer.report_error(err);
                             }
                             Err(err) => {
-                                connected_epoch = None;
+                                connected_router = None;
                                 eprintln!(
                                     "warning: peer central readiness probe failed (will retry): {err}"
                                 );
@@ -310,17 +408,19 @@ fn spawn_supervisor(peer: Arc<MqPeer>, bus: Bus, initial_err: Option<KernelError
                 }
                 Some(_) => {}
             }
-            let retry_unverified = peer.current_epoch().await.is_some()
+            let retry_unverified = peer.router_zid().await.is_some()
                 && !peer.is_linked()
                 && !peer
                     .last_error()
                     .as_ref()
                     .is_some_and(is_terminal_probe_error);
             tokio::select! {
-                ev = watcher.recv_event() => match ev {
-                    Some(PeerTransportEvent::Disconnected) => {
-                        connected_epoch = None;
+                ev = events.recv_async() => match ev {
+                    Ok(event) if event.kind() == SampleKind::Delete => {
+                        connected_router = None;
                         let was_linked = peer.mark_disconnected();
+                        // Clear non-auth terminal errors when the router disconnects so a
+                        // restarted/fixed Central is probed automatically.
                         peer.error_tx.send_if_modified(|err| {
                             let clear = err.as_ref().is_some_and(|e| {
                                 is_terminal_probe_error(e) && !e.is_unauthorized()
@@ -330,16 +430,16 @@ fn spawn_supervisor(peer: Arc<MqPeer>, bus: Bus, initial_err: Option<KernelError
                             }
                             clear
                         });
-                        if was_linked && peer.current_epoch().await.is_none() {
+                        if was_linked && peer.router_zid().await.is_none() {
                             maybe_takeover_embedded(&peer).await;
                         }
                     }
-                    Some(PeerTransportEvent::Connected) => {}
-                    None => break,
+                    Ok(_) => {}
+                    Err(_) => break,
                 },
                 _ = peer.reconnect_notify.notified() => {
                     if !peer.is_linked() {
-                        connected_epoch = None;
+                        connected_router = None;
                     }
                 }
                 _ = tokio::time::sleep(Duration::from_millis(500)), if retry_unverified => {}
@@ -349,7 +449,7 @@ fn spawn_supervisor(peer: Arc<MqPeer>, bus: Bus, initial_err: Option<KernelError
     .abort_handle()
 }
 
-impl MqLink for MqPeer {
+impl NetworkLink for ZenohPeer {
     fn is_central(&self) -> bool {
         false
     }
@@ -366,12 +466,16 @@ impl MqLink for MqPeer {
         Some(self.linked_watch())
     }
 
+    fn session(&self) -> Option<zenoh::Session> {
+        self.current_session()
+    }
+
     fn wait_linked(&self, timeout: Duration) -> BoxFuture<'_, Result<(), KernelError>> {
         Box::pin(self.wait_linked(timeout))
     }
 }
 
-async fn maybe_takeover_embedded(peer: &MqPeer) {
+async fn maybe_takeover_embedded(peer: &ZenohPeer) {
     if !locator_is_loopback(&peer.locator) {
         return;
     }
@@ -384,36 +488,9 @@ async fn maybe_takeover_embedded(peer: &MqPeer) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mq::rpc_layer::test_broker::InMemoryMqBroker;
-    use crate::mq::rpc_layer::{MqRpcEndpoint, RpcInboundReply};
-
-    struct StaticWatcher {
-        epoch: Arc<Mutex<Option<String>>>,
-        tx: tokio::sync::mpsc::UnboundedSender<PeerTransportEvent>,
-        rx: tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<PeerTransportEvent>>,
-    }
-
-    impl StaticWatcher {
-        fn new(epoch: Option<&str>) -> Self {
-            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-            Self {
-                epoch: Arc::new(Mutex::new(epoch.map(str::to_string))),
-                tx,
-                rx: tokio::sync::Mutex::new(rx),
-            }
-        }
-    }
-
-    impl PeerTransportWatcher for StaticWatcher {
-        fn current_epoch(&self) -> BoxFuture<'_, Option<String>> {
-            let val = self.epoch.lock().unwrap().clone();
-            Box::pin(async move { val })
-        }
-
-        fn recv_event(&self) -> BoxFuture<'_, Option<PeerTransportEvent>> {
-            Box::pin(async { self.rx.lock().await.recv().await })
-        }
-    }
+    use crate::auth::AuthGate;
+    use crate::host::RidePaths;
+    use crate::zenoh_proto::{KEY_INFO, build_router_config, reply_ok_bytes, spawn_queryable};
 
     #[test]
     fn terminal_probe_error_classification() {
@@ -438,52 +515,47 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn supervisor_reports_terminal_probe_error_and_stops_retry_polling() {
         let tmp = tempfile::tempdir().unwrap();
-        let paths = crate::host::RidePaths::new(tmp.path());
+        let paths = RidePaths::new(tmp.path());
+        let auth = AuthGate::open(&paths).unwrap();
         let cred = PeerCredential::key(&paths).unwrap();
+        let router_auth = auth.router_auth().unwrap();
 
-        let broker = InMemoryMqBroker::default();
-        let central_mq: Arc<dyn MqTransport> = broker.connect();
-        let peer_mq: Arc<dyn MqTransport> = broker.connect();
-
+        let (listeners, bound) = crate::zenoh_net::http_server::bind_http_listeners(
+            std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+        )
+        .await
+        .unwrap();
+        let ws_addr =
+            crate::locator::allocate_bind_addr(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+                .unwrap();
+        let rcfg = build_router_config(&[format!("ws/{ws_addr}")], &router_auth).unwrap();
+        let rsession = zenoh::open(rcfg).await.unwrap();
         let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let hits_c = Arc::clone(&hits);
-        let _central_rpc = MqRpcEndpoint::new_node(
-            Arc::clone(&central_mq),
-            CENTRAL_NODE_SEG.to_string(),
-            Arc::new(move |_req| {
-                let hits_c = Arc::clone(&hits_c);
-                Box::pin(async move {
-                    hits_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    RpcInboundReply::Unary(Ok(b"{not-json".to_vec()))
-                })
-            }),
-        )
+        let q_abort = spawn_queryable(&rsession, KEY_INFO, move |query| {
+            let hits_c = Arc::clone(&hits_c);
+            async move {
+                hits_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                reply_ok_bytes(&query, b"{not-json".to_vec()).await;
+            }
+        })
         .await
         .unwrap();
-
-        let watcher = Arc::new(StaticWatcher::new(Some("epoch-1")));
-        let _keep_tx = watcher.tx.clone();
-        let orch = crate::wasm::Orchestrator::with_mq(
-            crate::wasm::NodeRole::Peer,
-            Arc::clone(&peer_mq),
-            crate::mq::protocol::peer_node_seg("node-bad@00001111"),
-            "00001111".into(),
-        )
-        .await
-        .unwrap();
-        let peer = MqPeer::attach(
-            orch.bus(),
-            OpenedPeerMq {
-                transport: Some(peer_mq),
-                watcher: Some(watcher),
-                initial_err: None,
-                locator: "http://127.0.0.1:17433".into(),
-                credential: cred,
-            },
-            "node-bad@00001111".into(),
-            None,
-        )
-        .await;
+        let http = crate::zenoh_net::http_server::KernelHttpServer::spawn(
+            listeners,
+            crate::zenoh_net::http_server::GatewayMode::Central(
+                crate::zenoh_net::http_server::CentralApex {
+                    auth,
+                    internal_zenoh_ws_url: format!("ws://{ws_addr}"),
+                    read_blob: Arc::new(|_| Ok(None)),
+                },
+            ),
+            Arc::new(|_| None),
+        );
+        let url = crate::locator::socket_addr_to_locator(bound);
+        let opened = ZenohPeer::open_session(&url, &cred).await.unwrap();
+        let orch = crate::wasm::Orchestrator::for_role(crate::wasm::NodeRole::Peer);
+        let peer = ZenohPeer::attach(orch.bus(), opened, "node-bad@00001111".into(), None).await;
 
         let mut errs = peer.error_watch();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -493,7 +565,7 @@ mod tests {
         }
         let err = peer
             .last_error()
-            .expect("terminal malformed probe reply must be surfaced");
+            .expect("terminal malformed KEY_INFO error must be surfaced");
         assert!(matches!(err, KernelError::Internal(_)), "got {err:?}");
         assert!(!peer.is_linked());
 
@@ -502,9 +574,12 @@ mod tests {
         assert_eq!(
             hits.load(std::sync::atomic::Ordering::SeqCst),
             count_after_err,
-            "supervisor must stop 500ms probe polling after terminal error"
+            "supervisor must stop 500ms KEY_INFO polling after terminal error"
         );
 
         peer.shutdown().await;
+        q_abort.abort();
+        drop(http);
+        let _ = rsession.close().await;
     }
 }

@@ -55,12 +55,12 @@ pub(crate) struct PeerState {
     pub(crate) modules_updated_tx: broadcast::Sender<ModulesUpdated>,
     pub(crate) last_sync_warning: watch::Sender<Option<String>>,
     pub(crate) sync_lock: Arc<tokio::sync::Mutex<()>>,
-    pub(crate) mq_peer: OnceLock<Arc<crate::mq::MqPeer>>,
+    pub(crate) zpeer: OnceLock<Arc<crate::zenoh_net::ZenohPeer>>,
     pub(crate) sync_abort: OnceLock<AbortGuard>,
     pub(crate) resource_report_abort: OnceLock<AbortGuard>,
     pub(crate) http_base_url: String,
-    pub(crate) http_gate: crate::mq::http_server::PeerHttpGate,
-    pub(crate) http_server: Mutex<Option<crate::mq::http_server::KernelHttpServer>>,
+    pub(crate) http_gate: crate::zenoh_net::http_server::PeerHttpGate,
+    pub(crate) http_server: Mutex<Option<crate::zenoh_net::http_server::KernelHttpServer>>,
     pub(crate) shell_name: Option<String>,
 }
 
@@ -75,16 +75,16 @@ impl PeerState {
         bus: &Bus,
         http_listeners: Vec<tokio::net::TcpListener>,
         http_base_url: String,
-        central_proxy: Option<crate::mq::http_server::CentralProxy>,
+        central_proxy: Option<crate::zenoh_net::http_server::CentralProxy>,
         shell_name: Option<String>,
     ) -> Self {
         let mounted: Arc<Mutex<HashMap<String, MountedModule>>> =
             Arc::new(Mutex::new(HashMap::new()));
-        let http_gate = crate::mq::http_server::PeerHttpGate::new();
+        let http_gate = crate::zenoh_net::http_server::PeerHttpGate::new();
         let http_bus = bus.clone();
-        let http_server = crate::mq::http_server::KernelHttpServer::spawn(
+        let http_server = crate::zenoh_net::http_server::KernelHttpServer::spawn(
             http_listeners,
-            crate::mq::http_server::GatewayMode::Peer {
+            crate::zenoh_net::http_server::GatewayMode::Peer {
                 gate: http_gate.clone(),
                 central_proxy,
             },
@@ -109,7 +109,7 @@ impl PeerState {
             modules_updated_tx,
             last_sync_warning,
             sync_lock: Arc::new(tokio::sync::Mutex::new(())),
-            mq_peer: OnceLock::new(),
+            zpeer: OnceLock::new(),
             sync_abort: OnceLock::new(),
             resource_report_abort: OnceLock::new(),
             http_base_url,
@@ -326,10 +326,11 @@ impl PeerState {
 }
 
 pub(crate) async fn start_peer(
-    mut config: KernelConfig,
+    config: KernelConfig,
     remote_url: String,
 ) -> Result<KernelRuntime, KernelBootError> {
-    let locator = crate::mq::normalize_locator(&remote_url).map_err(KernelBootError::Wasm)?;
+    let locator =
+        crate::zenoh_net::normalize_locator(&remote_url).map_err(KernelBootError::Wasm)?;
     let credential = match config.credential {
         Some(cred) => cred,
         None => PeerCredential::key(&config.paths)
@@ -343,25 +344,24 @@ pub(crate) async fn start_peer(
     let connect_id = config
         .connect_id
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(crate::mq::fresh_connect_id);
-    let peer_uid = crate::mq::format_peer_uid(&connect_id);
-    let backend = match config.mq_backend.take() {
-        Some(b) => b,
-        None => {
-            crate::mq::default_mq_backend().map_err(|err| KernelBootError::Wasm(err.to_string()))?
-        }
-    };
-    let opened = crate::mq::MqPeer::open_session_with(backend.as_ref(), &locator, &credential)
+        .unwrap_or_else(crate::zenoh_net::fresh_connect_id);
+    let peer_uid = crate::zenoh_net::format_peer_uid(&connect_id);
+    let opened = crate::zenoh_net::ZenohPeer::open_session(&locator, &credential)
         .await
         .map_err(KernelBootError::Wasm)?;
+    let (bus_session, network_attached) = match &opened.session {
+        Some(session) => (session.clone(), true),
+        None => (crate::wasm::bus::open_local_session(), false),
+    };
     let orchestrator = boot_orchestrator(
         &config.paths,
         NodeRole::Peer,
         Some((credential.clone(), config.allow_takeover)),
         BootSession {
-            transport: opened.transport.clone(),
-            node_seg: crate::mq::protocol::peer_node_seg(&peer_uid),
+            session: bus_session,
+            node_seg: crate::zenoh_proto::peer_node_seg(&peer_uid),
             connect_id,
+            network_attached,
         },
         config.extensions,
         Some(Arc::clone(&shared_state)),
@@ -370,34 +370,37 @@ pub(crate) async fn start_peer(
     .await
     .map_err(KernelBootError::Wasm)?;
     let bus = orchestrator.bus();
-    let takeover_hook: Option<crate::mq::peer::TakeoverHook> = config.allow_takeover.then(|| {
-        let paths = config.paths.clone();
-        let hook: crate::mq::peer::TakeoverHook = Arc::new(move |locator: String| {
-            let paths = paths.clone();
-            Box::pin(async move {
-                if crate::host::lock::running_central_url(&paths).is_some() {
-                    return;
-                }
-                if crate::host::lock::last_central_port(&paths)
-                    .is_some_and(|p| !locator.ends_with(&format!(":{p}")))
-                {
-                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                }
-                let _ = super::central::ensure_embedded_in(&paths).await;
-            })
+    let takeover_hook: Option<crate::zenoh_net::peer::TakeoverHook> =
+        config.allow_takeover.then(|| {
+            let paths = config.paths.clone();
+            let hook: crate::zenoh_net::peer::TakeoverHook = Arc::new(move |locator: String| {
+                let paths = paths.clone();
+                Box::pin(async move {
+                    if crate::host::lock::running_central_url(&paths).is_some() {
+                        return;
+                    }
+                    if crate::host::lock::last_central_port(&paths)
+                        .is_some_and(|p| !locator.ends_with(&format!(":{p}")))
+                    {
+                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    }
+                    let _ = super::central::ensure_embedded_in(&paths).await;
+                })
+            });
+            hook
         });
-        hook
-    });
-    let mq_peer = crate::mq::MqPeer::attach(bus.clone(), opened, peer_uid, takeover_hook).await;
+    let zpeer =
+        crate::zenoh_net::ZenohPeer::attach(bus.clone(), opened, peer_uid, takeover_hook).await;
     let bind_addr = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
-    let (http_listeners, bound_addr) = crate::mq::http_server::bind_http_listeners(bind_addr)
-        .await
-        .map_err(|message| KernelBootError::Bind {
-            addr: bind_addr,
-            message,
-        })?;
+    let (http_listeners, bound_addr) =
+        crate::zenoh_net::http_server::bind_http_listeners(bind_addr)
+            .await
+            .map_err(|message| KernelBootError::Bind {
+                addr: bind_addr,
+                message,
+            })?;
     let http_base_url = crate::locator::local_locator(bound_addr.port());
-    let central_proxy = crate::mq::http_server::CentralProxy::new(&locator, credential);
+    let central_proxy = crate::zenoh_net::http_server::CentralProxy::new(&locator, credential);
     let shell_name = config.shell_name;
     let shell_stats_hook = config.shell_stats_hook;
     let peer_bus = bus.clone();
@@ -417,7 +420,7 @@ pub(crate) async fn start_peer(
         )),
     });
     if let RuntimeMode::Peer(peer) = &inner.mode {
-        let _ = peer.mq_peer.set(mq_peer);
+        let _ = peer.zpeer.set(zpeer);
         let _ = peer.sync_abort.set(spawn_sync_loop(Arc::downgrade(&inner)));
         let _ = peer.resource_report_abort.set(spawn_peer_resource_reporter(
             Arc::downgrade(&inner),
@@ -507,7 +510,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let paths = RidePaths::new(tmp.path());
         let orch = crate::wasm::Orchestrator::for_role(NodeRole::Peer);
-        let (listeners, addr) = crate::mq::http_server::bind_http_listeners(
+        let (listeners, addr) = crate::zenoh_net::http_server::bind_http_listeners(
             std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
         )
         .await

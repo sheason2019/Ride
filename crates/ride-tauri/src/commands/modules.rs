@@ -4,8 +4,8 @@ use ride_kernel::module::{
     RemoteModulePreview,
 };
 use ride_kernel::{
-    ClusterResourceSnapshot, KernelRuntime, ModuleRpcExt, ModuleSyncState, MqClient,
-    NodeResourceSnapshot, NodeRole,
+    ClusterResourceSnapshot, KernelRuntime, ModuleRpcExt, ModuleSyncState, NodeResourceSnapshot,
+    NodeRole, ZenohRpc,
 };
 use serde_json::{Value, json};
 use tauri::State;
@@ -384,7 +384,7 @@ async fn collect_local_peer_stats(peer: Option<KernelRuntime>) -> NodeResourceSn
         })
 }
 
-async fn fetch_central_via_rpc(rpc: &MqClient) -> (Option<NodeResourceSnapshot>, Option<String>) {
+async fn fetch_central_via_rpc(rpc: &ZenohRpc) -> (Option<NodeResourceSnapshot>, Option<String>) {
     match tokio::time::timeout(RESOURCE_QUERY_TIMEOUT, rpc.resource_stats()).await {
         Ok(Ok(snap)) => (Some(snap), None),
         Ok(Err(err)) => (None, Some(err.reason())),
@@ -395,25 +395,25 @@ async fn fetch_central_via_rpc(rpc: &MqClient) -> (Option<NodeResourceSnapshot>,
     }
 }
 
-fn build_target_rpc(paths: &ride_kernel::RidePaths, target_url: &str) -> Result<MqClient, String> {
+fn build_target_rpc(paths: &ride_kernel::RidePaths, target_url: &str) -> Result<ZenohRpc, String> {
     let cred = if let Some(tok) = stored_token(paths.root(), target_url) {
         PeerCredential::Token(Arc::from(tok))
     } else {
         PeerCredential::key(paths).map_err(|err| err.to_string())?
     };
-    Ok(MqClient::new(target_url.to_string(), cred))
+    Ok(ZenohRpc::new(target_url.to_string(), cred))
 }
 
 pub(crate) async fn collect_resource_stats_for_target(
     state: &HostState,
     target_url: Option<&str>,
-    cached_rpc: &mut Option<(String, MqClient)>,
+    cached_rpc: &mut Option<(String, ZenohRpc)>,
 ) -> ClusterResourceSnapshot {
     let peer = state.optional_peer();
     let trimmed = target_url.map(str::trim).filter(|s| !s.is_empty());
 
     // Local machine mode (default): always includes this device's Peer runtime
-    // plus local Central (via active peer when connected locally, or cached local MqClient).
+    // plus local Central (via active peer when connected locally, or cached local ZenohRpc).
     let Some(raw_remote) = trimmed else {
         let peer_is_local = peer
             .as_ref()
@@ -539,7 +539,7 @@ pub async fn subscribe_resource_stats(
     let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
     let stream_id = host_state.set_resource_stream(stop_tx);
     tauri::async_runtime::spawn(async move {
-        let mut cached_rpc: Option<(String, MqClient)> = None;
+        let mut cached_rpc: Option<(String, ZenohRpc)> = None;
         let mut tick = tokio::time::interval_at(
             tokio::time::Instant::now() + RESOURCE_PUSH_INTERVAL,
             RESOURCE_PUSH_INTERVAL,

@@ -81,7 +81,7 @@ pub struct WasmModule {
     pub(super) telemetry: Arc<ModuleTelemetry>,
 }
 
-pub(crate) use crate::mq::wasm_executor;
+pub(crate) use crate::zenoh_proto::{drop_zenoh_safe, wasm_executor};
 
 type SpawnActorOutcome = (
     UnboundedSender<WasmCommand>,

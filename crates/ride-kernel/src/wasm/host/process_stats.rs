@@ -13,7 +13,7 @@ pub struct ProcessResourceStats {
     pub pid: u32,
     /// Resident / physical memory footprint of the primary host process (bytes).
     /// Includes the process's mounted WASM linear memory, Wasmtime JIT,
-    /// Tokio/MQ runtime, and in-process Shell UI (Ratatui / Tauri Rust host).
+    /// Tokio/Zenoh runtime, and in-process Shell UI (Ratatui / Tauri Rust host).
     pub memory_bytes: u64,
     /// Peak physical memory footprint of the primary host process (bytes).
     pub memory_peak_bytes: u64,

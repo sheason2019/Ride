@@ -209,6 +209,10 @@ impl RidePaths {
         self.root.join("secret")
     }
 
+    pub fn auth_usrpwd_dict(&self) -> PathBuf {
+        self.root.join("usrpwd.dict")
+    }
+
     pub fn copy_local_auth_to(&self, dst: &RidePaths) -> std::io::Result<()> {
         if let Some(parent) = dst.auth_secret().parent() {
             std::fs::create_dir_all(parent)?;

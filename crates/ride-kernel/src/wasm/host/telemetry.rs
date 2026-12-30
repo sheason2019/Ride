@@ -64,9 +64,9 @@ pub struct NodeResourceSnapshot {
 
 /// Combined Central + local Peer resource trace collected by a host application.
 ///
-/// When `is_remote` is `true`, `central` was fetched over the MQ transport
-/// from the remote Central node while `local` reflects this device's Peer
-/// runtime.
+/// When `is_remote` is `true`, `central` was fetched over the Zenoh network
+/// (`ride-network`) from the remote Central node while `local` reflects this
+/// device's Peer runtime.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClusterResourceSnapshot {
     pub is_remote: bool,

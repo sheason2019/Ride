@@ -7,7 +7,7 @@
 //! a conversation; the CLI is what covers the case where no conversation is
 //! open.
 //!
-//! Every call goes through the central (`MqClient`), never to a port
+//! Every call goes through the central (`ZenohRpc`), never to a port
 //! directly: the central's routing, authentication, and reconnection are what a
 //! peer here already has.
 
@@ -25,8 +25,8 @@ use ride_kernel::module::{
 };
 use ride_kernel::permissions::resolve_channel_definition;
 use ride_kernel::{
-    ModuleRpcExt, MqClient, PackageDependency, PermissionDecision, PermissionDefinitionView,
-    PermissionRpcExt, RidePaths,
+    ModuleRpcExt, PackageDependency, PermissionDecision, PermissionDefinitionView,
+    PermissionRpcExt, RidePaths, ZenohRpc,
 };
 use serde_json::Value;
 
@@ -250,7 +250,7 @@ fn flatten_approvals(specs: Vec<Vec<String>>) -> Vec<String> {
 /// Watch parameters returned by `ride module dev` after initial install so
 /// `cli.rs` can launch `live::dev_push_loop` without a `module <-> live` cycle.
 pub struct DevWatch {
-    pub peer: MqClient,
+    pub peer: ZenohRpc,
     pub paths: RidePaths,
     pub source: String,
     pub approve: Vec<String>,
@@ -317,14 +317,14 @@ impl ModuleArgs {
             }
             _ => {}
         }
-        let peer = ride_kernel::MqClient::for_home(self.url, &paths)?;
+        let peer = ride_kernel::ZenohRpc::for_home(self.url, &paths)?;
         run_central_command(self.command, peer, &paths).await
     }
 }
 
 async fn run_central_command(
     command: ModuleCommand,
-    peer: MqClient,
+    peer: ZenohRpc,
     paths: &RidePaths,
 ) -> Result<Option<DevWatch>, Box<dyn std::error::Error>> {
     match command {
@@ -534,7 +534,7 @@ fn update_config_mirrors(
 }
 
 pub(crate) async fn push_local_module(
-    peer: &MqClient,
+    peer: &ZenohRpc,
     paths: &RidePaths,
     path: &std::path::Path,
     approve: &[String],
@@ -562,7 +562,7 @@ pub(crate) async fn push_local_module(
 }
 
 async fn install(
-    peer: &MqClient,
+    peer: &ZenohRpc,
     paths: &RidePaths,
     source: &str,
     mut approve: Vec<String>,
@@ -607,7 +607,7 @@ async fn install(
     finish_approval(peer, report, interactive, ask_or_auto, yes).await
 }
 
-async fn upgrade(peer: &MqClient, refresh: bool) -> Result<(), Box<dyn std::error::Error>> {
+async fn upgrade(peer: &ZenohRpc, refresh: bool) -> Result<(), Box<dyn std::error::Error>> {
     let report = peer.candidate_upgrade(refresh).await?;
     if report.results.is_empty() {
         println!("all subscribed modules are up to date");
@@ -700,7 +700,7 @@ enum ApproveMode {
 }
 
 async fn approve_or_print_pending(
-    peer: &MqClient,
+    peer: &ZenohRpc,
     id: &str,
     version: &str,
     pending: &[String],
@@ -737,7 +737,7 @@ async fn approve_or_print_pending(
 }
 
 async fn finish_approval(
-    peer: &MqClient,
+    peer: &ZenohRpc,
     report: ModuleReport,
     interactive: bool,
     ask_or_auto: bool,
