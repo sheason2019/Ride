@@ -66,6 +66,15 @@ fn pin_active_traces_for_once_fs(state: &mut HostState) {
     }
 }
 
+const ONCE_FD_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn prune_once_allowed_fds(state: &mut HostState) {
+    let now = std::time::Instant::now();
+    state.once_allowed_fds.retain(|_, (tid, exp)| {
+        *exp > now && tid.is_none_or(|id| state.active_traces.contains_key(&id))
+    });
+}
+
 fn check_host_fs_sync(state: &mut HostState, fd_rep: Option<u32>) -> bool {
     let caller = state.caller_key();
     if state
@@ -80,7 +89,8 @@ fn check_host_fs_sync(state: &mut HostState, fd_rep: Option<u32>) -> bool {
     {
         return false;
     }
-    if fd_rep.is_some_and(|rep| state.once_allowed_fds.contains(&rep)) {
+    prune_once_allowed_fds(state);
+    if fd_rep.is_some_and(|rep| state.once_allowed_fds.contains_key(&rep)) {
         return true;
     }
     if has_active_once_fs(state) {
@@ -117,15 +127,6 @@ async fn authorize_host_fs(
     {
         return Err(ErrorCode::NotPermitted.into());
     }
-    store.with(|mut s| {
-        let state = s.data_mut();
-        if !state
-            .bus
-            .authorize_virtual_persisted(&caller, VIRTUAL_HOST_FS)
-        {
-            pin_active_traces_for_once_fs(state);
-        }
-    });
     Ok(())
 }
 
@@ -481,7 +482,12 @@ impl types::HostDescriptorWithStore<HostState> for HasSelf<HostState> {
                     .bus
                     .authorize_virtual_persisted(&caller, VIRTUAL_HOST_FS)
                 {
-                    state.once_allowed_fds.insert(rep);
+                    let sole_trace = (state.active_traces.len() == 1)
+                        .then(|| state.active_traces.keys().next().copied())
+                        .flatten();
+                    state
+                        .once_allowed_fds
+                        .insert(rep, (sole_trace, std::time::Instant::now() + ONCE_FD_TTL));
                 }
             });
         }
@@ -631,8 +637,7 @@ mod tests {
         let manifest = virtual_manifest(module_id, &[VIRTUAL_HOST_FS]);
         mount_stub_manifest(&orch, manifest.clone(), grants.clone());
         let bus = orch.bus();
-        let module_ctx = ModuleContext::new(module_id, sandbox_dir.to_path_buf(), grants)
-            .with_asyncapi(manifest.compiled_asyncapi());
+        let module_ctx = ModuleContext::new(module_id, sandbox_dir.to_path_buf(), grants);
         let channels = Arc::new(ActorChannels {
             staged_subs: std::sync::Mutex::new(std::collections::HashMap::new()),
             active_subs: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
@@ -892,5 +897,146 @@ mod tests {
             !check_host_fs_sync(store.data_mut(), None),
             "remaining concurrent trace must not inherit AllowOnce"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn interactive_allow_once_scopes_to_opened_fd_and_expires_when_trace_ends() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sandbox = tmp.path().join("sandbox");
+        let file_a = tmp.path().join("a.txt");
+        let file_b = tmp.path().join("b.txt");
+        std::fs::write(&file_a, b"alpha").unwrap();
+        std::fs::write(&file_b, b"bravo").unwrap();
+        let rel_a = file_a.to_str().unwrap().trim_start_matches('/').to_string();
+        let rel_b = file_b.to_str().unwrap().trim_start_matches('/').to_string();
+
+        let (orch, mut store, _module_fd, host_fd) =
+            test_store_for_fs("local/fs-gate-scope", &sandbox, PermissionGrants::default());
+        let host_rep = host_fd.rep();
+        let bus = orch.bus();
+        let broker = bus.approval_broker();
+        let key = ModuleKey::new("local/fs-gate-scope");
+        store.data_mut().active_traces.insert(42, vec![key.clone()]);
+
+        // First prompt (`open a.txt`) receives AllowOnce; sibling `open b.txt` must prompt again (DenyOnce).
+        let broker_task = {
+            let broker = Arc::clone(&broker);
+            tokio::spawn(async move {
+                let mut seen = 0usize;
+                loop {
+                    if let Some(req) = broker.list_pending().into_iter().next() {
+                        seen += 1;
+                        if seen == 1 {
+                            assert!(req.detail.as_deref().unwrap_or("").contains("a.txt"));
+                            assert!(
+                                broker.resolve(&req.request_id, RuntimeApprovalDecision::AllowOnce)
+                            );
+                        } else {
+                            assert!(req.detail.as_deref().unwrap_or("").contains("b.txt"));
+                            assert!(
+                                broker.resolve(&req.request_id, RuntimeApprovalDecision::DenyOnce)
+                            );
+                            break;
+                        }
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+        };
+
+        let child_rep = store
+            .run_concurrent(async move |acc| {
+                let child =
+                    <HasSelf<HostState> as types::HostDescriptorWithStore<HostState>>::open_at(
+                        acc,
+                        Resource::new_borrow(host_rep),
+                        PathFlags::empty(),
+                        rel_a,
+                        OpenFlags::empty(),
+                        DescriptorFlags::READ,
+                    )
+                    .await
+                    .expect("AllowOnce permits opening a.txt");
+                let rep = child.rep();
+                // Real read_via_stream trait method succeeds on the opened fd within the same trace.
+                let (_stream, _status) = acc
+                    .with(|s| {
+                        <HasSelf<HostState> as types::HostDescriptorWithStore<HostState>>::read_via_stream(
+                            s,
+                            Resource::new_borrow(rep),
+                            0,
+                        )
+                    })
+                    .expect("read_via_stream succeeds on once-opened fd");
+                // Sibling path in the SAME trace must NOT be silently authorized.
+                let err_b =
+                    <HasSelf<HostState> as types::HostDescriptorWithStore<HostState>>::open_at(
+                        acc,
+                        Resource::new_borrow(host_rep),
+                        PathFlags::empty(),
+                        rel_b,
+                        OpenFlags::empty(),
+                        DescriptorFlags::READ,
+                    )
+                    .await
+                    .expect_err("sibling path must re-prompt instead of inheriting AllowOnce");
+                assert!(matches!(err_b.downcast().unwrap(), ErrorCode::NotPermitted));
+                rep
+            })
+            .await
+            .unwrap();
+        broker_task.await.unwrap();
+
+        // Ending trace 42 must immediately revoke the stashed once-allowed descriptor.
+        store.data_mut().active_traces.remove(&42);
+        assert!(
+            !check_host_fs_sync(store.data_mut(), Some(child_rep)),
+            "once_allowed_fds must expire once its owning trace ends"
+        );
+        // Real read_via_stream must also deny once trace 42 is gone.
+        store
+            .run_concurrent(async move |acc| {
+                struct CaptureStatus(Option<tokio::sync::oneshot::Sender<Result<(), ErrorCode>>>);
+                impl wasmtime::component::FutureConsumer<HostState> for CaptureStatus {
+                    type Item = Result<(), ErrorCode>;
+                    fn poll_consume(
+                        mut self: std::pin::Pin<&mut Self>,
+                        _cx: &mut std::task::Context<'_>,
+                        store: wasmtime::StoreContextMut<'_, HostState>,
+                        mut source: wasmtime::component::Source<'_, Self::Item>,
+                        _finish: bool,
+                    ) -> std::task::Poll<wasmtime::Result<()>> {
+                        let mut buf = Vec::with_capacity(1);
+                        source.read(store, &mut buf)?;
+                        if let Some(val) = buf.pop()
+                            && let Some(tx) = self.0.take()
+                        {
+                            let _ = tx.send(val);
+                        }
+                        std::task::Poll::Ready(Ok(()))
+                    }
+                }
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let (mut stream, status) = acc
+                    .with(|s| {
+                        <HasSelf<HostState> as types::HostDescriptorWithStore<HostState>>::read_via_stream(
+                            s,
+                            Resource::new_borrow(child_rep),
+                            0,
+                        )
+                    })
+                    .expect("denied read_via_stream returns future");
+                acc.with(|mut s| {
+                    stream.close(s.as_context_mut()).unwrap();
+                    status
+                        .pipe(s.as_context_mut(), CaptureStatus(Some(tx)))
+                        .unwrap();
+                    let _ = types::HostDescriptor::drop(s.data_mut(), Resource::new_own(child_rep));
+                });
+                let res = rx.await.expect("status future resolves");
+                assert!(matches!(res, Err(ErrorCode::NotPermitted)));
+            })
+            .await
+            .unwrap();
     }
 }

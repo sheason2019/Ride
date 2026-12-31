@@ -11,7 +11,7 @@ mod central_mouse;
 mod central_mouse_tests;
 mod central_resources;
 #[cfg(test)]
-mod central_tests;
+pub(crate) mod central_tests;
 pub mod empty;
 pub mod meta_ui;
 

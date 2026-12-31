@@ -39,7 +39,7 @@ flowchart TB
 
 - **Zero-Embedded-Engine Microkernel**: `ride-kernel` compiles with zero bundled WASM. Official modules (`ride-std`, `ride-std-ext`) and third-party plugins are equally loaded from `<home>/modules/*/` via deterministic OCI 1.1 artifacts and content-addressed blobs (`<home>/blobs/sha256/`).
 - **Single Truth, Single Port**: Every conversation lives in a durable guest-side SQLite database inside `ride-std-agent` (zero host SQLite in `ride-kernel`) and syncs incrementally to Peer replicas over `GET /zenoh` (`agent/events/catchup`, `agent/events/page`, and `agent/events/live/{agentId}`), while Peers stream UI updates over `peer/session/stream`. Module `.wasm` blobs are fetched via `GET /blobs/{sha256}`; Central routes authenticated module HTTP via `<storage_key>.*` subdomains or `X-Ride-Module: <storage_key>`, while Peer's loopback gateway serves WebView `<iframe>`s on MAC-signed origins (`http://<storage_key>-<ticket>.localhost:<port>`).
-- **Contract-First AsyncAPI 3.0 & Capability ACLs**: Every module declares its inbound/outbound channels, delivery semantics (`request`, `request_stream`, `gather`, `publish`, `liveliness`, `virtual`), locality (`central`, `local`, `any`), and payload JSON Schemas in `module.json`. Host capabilities (`kernel/host/fs`, `kernel/host/exec`, `kernel/host/env`, `kernel/clipboard/*`) are modeled as virtual approval-gated channels.
+- **Contract-First AsyncAPI 3.0 & Capability ACLs**: Every module declares its inbound/outbound channels, delivery semantics (`request`, `request_stream`, `gather`, `publish`, `liveliness`, `virtual`), locality (`central`, `local`, `any`), and payload JSON Schemas in `module.json`. Host capabilities (`kernel/host/fs`, `kernel/host/exec`, `kernel/clipboard/*`) are modeled as virtual approval-gated channels.
 - **Declarative Open-Source Attribution**: Host binaries and module packages declare third-party dependencies in static `license.json` manifests packed into OCI layer `application/vnd.ride.license.v1+json` and aggregated automatically by `ride about` and the GUI About view.
 
 For transport framing, session projection, and ACL rules, see [`docs/sync-protocol.md`](docs/sync-protocol.md).
@@ -48,7 +48,7 @@ For transport framing, session projection, and ACL rules, see [`docs/sync-protoc
 
 Published to GHCR under `ghcr.io/sheason2019/<module>` (tag `:protocol-0.1.2` for stable releases, `:nightly` for prereleases) and indexed by `ghcr.io/sheason2019/ride-candidates`.
 
-### Core Suite — `ghcr.io/sheason2019/ride-std`
+### Core Modules (`ride-std/*`)
 
 | Package | Role |
 | --- | --- |
@@ -57,7 +57,7 @@ Published to GHCR under `ghcr.io/sheason2019/<module>` (tag `:protocol-0.1.2` fo
 | `ride-std-peer` | Peer session replica, viewport-lazy `PromptView` projection, slash commands, and session RPC |
 | `ride-std-chat` | Isomorphic Chat UI (Web iframe & declarative Ratatui TUI via `ratatui.wit`) and shared config coordinator |
 
-### Extensions Suite — `ghcr.io/sheason2019/ride-std-ext`
+### Extension Modules (`ride-std-ext/*`)
 
 | Package | Role |
 | --- | --- |
@@ -94,9 +94,9 @@ cargo build --release -p ride-cli
 # Desktop GUI (optional):
 # (cd crates/ride-tauri && ./ui/node_modules/.bin/tauri build)
 
-# 3. Start Central and hot-install locally built OCI modules
+# 3. Start Central and hot-install locally built OCI modules (ride-std-chat auto-resolves core deps)
 ./target/release/ride central &
-./target/release/ride module install ./dist/ride-std.oci
+./target/release/ride module install ./dist/ride-std-chat.oci
 ./target/release/ride doctor
 ./target/release/ride
 ```

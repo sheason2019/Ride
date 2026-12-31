@@ -27,7 +27,6 @@ import type {
   PermissionDecision,
   PermissionEnsureMode,
   PermissionEnsureResponse,
-  RemoteModulePreview,
   RuntimeApprovalDecision,
   SharedStateMap,
   SyncedUiModule,
@@ -174,14 +173,12 @@ export const hostApi = {
   modulesList: () => invoke<ModuleView[]>('modules_list'),
   uiModulesList: () => invoke<SyncedUiModule[]>('ui_modules_list'),
   moduleWebTarget: (id: string) => invoke<SyncedUiModule | null>('module_web_target', { id }),
-  moduleInstallBytes: (bytes: Uint8Array, approve: string[] = []) =>
-    invoke<ModuleReport>('module_install_bytes', { bytes: Array.from(bytes), approve }),
-  moduleInstallPath: (path: string, approve: string[] = []) =>
-    invoke<ModuleReport>('module_install_path', { path, approve }),
-  moduleInspectRemote: (spec: string) =>
-    invoke<RemoteModulePreview>('module_inspect_remote', { spec }),
-  moduleInstallUrl: (spec: string, approve: string[] = []) =>
-    invoke<ModuleReport>('module_install_url', { spec, approve }),
+  moduleInstallBytes: (bytes: Uint8Array) =>
+    invoke<ModuleReport>('module_install_bytes', { bytes: Array.from(bytes) }),
+  moduleInstallPath: (path: string) =>
+    invoke<ModuleReport>('module_install_path', { path }),
+  moduleInstallUrl: (spec: string) =>
+    invoke<ModuleReport>('module_install_url', { spec }),
   moduleInstallBatch: (specs: string[]) =>
     invoke<BatchInstallReport>('module_install_batch', { specs }),
   candidateList: () => invoke<CandidateCatalogSnapshot>('candidate_list'),
@@ -195,8 +192,8 @@ export const hostApi = {
     invoke<CandidateCatalogSnapshot>('candidate_refresh', { reference: reference ?? null }),
   candidateUpgrade: (refresh = true) =>
     invoke<BatchInstallReport>('candidate_upgrade', { refresh }),
-  moduleSetEnabled: (id: string, enabled: boolean, approve: string[] = []) =>
-    invoke<ModuleReport>('module_set_enabled', { id, enabled, approve }),
+  moduleSetEnabled: (id: string, enabled: boolean) =>
+    invoke<ModuleReport>('module_set_enabled', { id, enabled }),
   moduleRemove: (id: string, purge = false) =>
     invoke<unknown>('module_remove', { id, purge }),
   moduleVersion: () => invoke<{ peer: unknown; central: unknown }>('module_version'),

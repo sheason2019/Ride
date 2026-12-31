@@ -58,15 +58,15 @@
      （纯安全核心 `ride-std`：`ride-std-agent` / `ride-std-provider` / `ride-std-peer` / `ride-std-chat`；可选扩展 `ride-std-ext`：`ride-std-ext-dispatch` / `ride-std-ext-subagents` / `ride-std-ext-mcp` / `ride-std-ext-time` / `ride-std-ext-novel` / `ride-std-ext-foundry`；TUI guest 仅通过 `wit/deps/ratatui.wit` 与纯原生 Host `ride-ratatui` 解耦，不依赖 `ride-ratatui` Cargo 包）
   3. `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`（新增逐字重复；覆盖 Rust（忽略各模块自包含的 `**/contract.rs` / `**/*.gen.rs` 契约镜像文件）、`crates/ride-std/ui/src` 与 `crates/ride-tauri/ui/{apps/shell,packages/tokens,packages/sdk,packages/ui}/src`）
   4. 文件生产行数 ≤ 1000（存量 0 超标，已移除空 `frozen` 清单）
-  5. 全仓版本号锁步校验（`node scripts/version.mjs check`，校验 `Cargo.toml`、`tauri.conf.json`、前端 `package.json`（含 `pnpm-workspace.yaml` 全量覆盖校验）与 11 个 `module.json`（共 19 份清单，含元包 `packages[].version`）的 `version` 一致，且 `"protocol"` 未漂移）
+  5. 全仓版本号锁步校验（`node scripts/version.mjs check`，校验 `Cargo.toml`、`tauri.conf.json`、前端 `package.json`（含 `pnpm-workspace.yaml` 全量覆盖校验）与 10 个 `module.json`（共 18 份清单）的 `version` 一致，且 `"protocol"` 未漂移）
   6. 前端全工作区 TypeScript 类型检查与双端 Vitest 测试（`pnpm --dir crates/ride-tauri/ui -r typecheck` + `@ride/shell test` + `@ride/std-ui test`）
 
   规则从哪来、为什么选这些、阈值多少、豁免了什么，全部写在 **`docs/lint-gate.md`**——改 lint 规则前先读它。
   发 PR 前的代码改动严禁跳过门禁（纯文档/脚本改动允许 `--no-verify`）。在 `.worktrees/<task>` 内执行正式提交或跑门禁时必须显式指定 `git -c core.hooksPath="$PWD/.githooks"`（或直接运行 `sh .githooks/pre-commit`），确保跑的是当前分支自己的钩子。
 - **内核不含引擎，module 全走磁盘**：`crates/ride-kernel/build.rs` 仅注入 `RIDE_GIT_SHA` / `RIDE_BUILD_TIME`，`ride-kernel` 零内嵌 wasm；它启动时只从
-  `<home>/modules/<name>/code/` 扫描并挂载已安装且启用的 module（没有任何环境变量覆盖路径）。构建 `ride-std` / `ride-std-ext` wasm 后运行 `node scripts/package-ride-std.mjs --module all` 生成 OCI module（`dist/ride-std.oci`、`dist/ride-std-ext.oci` 与供 GUI「选择本地包…」直接导入的 `dist/<module>-<version>.oci.tar.gz`），再通过 `ride module install` 或 GUI 扩展管理页热安装到运行中的 Central 并同步到Peer 端；
+  `<home>/modules/<name>/code/` 扫描并挂载已安装且启用的 module（没有任何环境变量覆盖路径）。构建 `ride-std` / `ride-std-ext` wasm 后运行 `node scripts/package-ride-std.mjs --module all` 生成各独立模块的 OCI 制品（`dist/<module>.oci` 与供 GUI「选择本地包…」直接导入的 `dist/<module>-<version>.oci.tar.gz`），再通过 `ride module install` 或 GUI 扩展管理页热安装到运行中的 Central 并同步到Peer 端；
   本仓库**不做**挂载全量 `ride-std` 的 WASM 端到端集成测试；宿主契约测试只使用极小测试夹具 WASM（如 `hello-module`、`lifecycle-module`），严禁在测试中默认补写或恢复 seed 完整 `ride-std` 的重型 E2E 测试。
-  发布时先把 OCI module 安装到目标 home 的 `modules/ride-std/`，再分发原生程序。
+  发布时先把各独立 OCI module 安装到目标 home 的 `modules/<storage_key>/`，再分发原生程序。
 - **阶段 A — 提审前完整验证与提交（用户确认提审 / 发 PR 后执行）**：
   ```bash
   cargo fmt && cargo check --tests && cargo clippy --tests
@@ -128,7 +128,7 @@
   - 一条记录如何变成 `PromptView`、它的内容如何拆成 `ChatPart`、工具调用显示什么动词（`verb`）、摘要（`summary`）和位置（`location`）、耗时如何计算，统一由 `ride_std_peer::view::row::row` 决定；类型契约以 `crates/ride-std/ride-std-peer/wit/peer.wit` 为唯一源并 vendor 至 `ride-std-chat/wit/deps/peer.wit`。TUI（`ride-ratatui` / `ride-std-chat`）和 GUI（`ride-tauri`）只负责把 `PromptView` 画出来，**严禁在Peer 端各自解析工具 JSON 参数去猜视图状态**。
 
 ### 4. 全仓统一版本与远端锚定铁律 (Remote-Anchored Lockstep Versioning)
-- **全仓锁步、协议解耦**：`Cargo.toml`、`crates/ride-tauri/tauri.conf.json`、6 个前端 `package.json` 与 `ride-std` / `ride-std-ext` 全部 11 个 `module.json`（共 19 份清单，含元包 `packages[].version`）共用唯一一个发版 `version`（由 `scripts/version.mjs` 统一管理并受 `.githooks/pre-commit` 第 5 道门禁守卫）；`PROTOCOL_VERSION`、`module.json` `"protocol"` 与 `*.wit` `@x.y.z` 属于宿主-插件 ABI 协议号，无宿主 WIT 契约变更时严禁随发版号修改。
+- **全仓锁步、协议解耦**：`Cargo.toml`、`crates/ride-tauri/tauri.conf.json`、6 个前端 `package.json` 与 `ride-std` / `ride-std-ext` 全部 10 个 `module.json`（共 18 份清单）共用唯一一个发版 `version`（由 `scripts/version.mjs` 统一管理并受 `.githooks/pre-commit` 第 5 道门禁守卫）；`PROTOCOL_VERSION`、`module.json` `"protocol"` 与 `*.wit` `@x.y.z` 属于宿主-插件 ABI 协议号，无宿主 WIT 契约变更时严禁随发版号修改。
 - **以远端 Tag 为唯一演进锚点，杜绝本地多轮合入版本膨胀**：版本基线只认远端实际状态（`git ls-remote --tags origin` / `node scripts/version.mjs status`），绝不依赖对话历史或上下文压缩后的记忆。只要本地 `version` 已高于远端最新 Tag（处于尚未推送打 Tag 的本地开发周期，例如远端最新为 `0.1.2-dev` 而本地为 `0.1.2-dev.1`），后续本地无论连续合入多少个 worktree、经历多少轮上下文压缩，**默认一律保持当前开发版本号不变**；仅当该版本已在远端打 Tag 发布后开启新周期，或用户明确要求切版/转正式版时才 bump。
 
 ### 5. 纯声明式开源归属 (`license.json`)

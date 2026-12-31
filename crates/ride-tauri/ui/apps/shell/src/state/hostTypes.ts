@@ -120,22 +120,11 @@ export interface PermissionGrantView {
   decision?: PermissionDecision | null;
 }
 
-export type PermissionEnsureMode = 'check' | 'ensure';
-export type PermissionEnsureStatus =
-  | 'granted'
-  | 'promptable'
-  | 'denied'
-  | 'needs_settings'
-  | 'undeclared';
-
-export interface PermissionEnsureResponse {
-  granted: boolean;
-  status: PermissionEnsureStatus;
-  permission: string;
-  decision?: PermissionDecision | null;
-  default_permission: DefaultPermission;
-  settings_route: string;
-}
+export type {
+  PermissionEnsureMode,
+  PermissionEnsureStatus,
+  PermissionEnsureResult as PermissionEnsureResponse,
+} from '@ride/sdk';
 
 export interface PermissionGuideNotice {
   caller: string;
@@ -298,23 +287,6 @@ export interface CandidateModuleView {
 export interface CandidateCatalogSnapshot {
   sources: CandidateSourceView[];
   modules: CandidateModuleView[];
-}
-
-export interface RemoteModulePreview {
-  id: string;
-  version: string;
-  protocol: string;
-  shells?: Record<string, string>;
-  reference: string;
-  digest: string;
-  config_digest: string;
-  permissions?: string[];
-  provides_channels?: string[];
-  defines?: PermissionDefinitionView[];
-  total_layer_bytes: number;
-  missing_layer_bytes: number;
-  layer_count: number;
-  missing_layer_count: number;
 }
 
 export type ModuleHostRole = 'peer' | 'central';

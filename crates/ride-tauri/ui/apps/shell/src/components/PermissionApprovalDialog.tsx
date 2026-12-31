@@ -100,7 +100,11 @@ export function PermissionApprovalDialog({
   const shortCaller = active ? shortModuleName(active.caller) : '';
   const trimmedReason = active?.reason?.trim() ?? '';
   const distinctReason =
-    trimmedReason.length > 0 && trimmedReason !== summary ? trimmedReason : null;
+    trimmedReason.length > 0 &&
+    trimmedReason !== summary &&
+    trimmedReason !== (active?.description?.trim() ?? '')
+      ? formatCjkSpacing(trimmedReason)
+      : null;
 
   return (
     <Dialog

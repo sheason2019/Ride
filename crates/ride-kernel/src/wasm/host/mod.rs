@@ -174,7 +174,7 @@ pub struct HostState {
     ext_state: HashMap<TypeId, Box<dyn Any + Send>>,
     pub(super) active_traces: HashMap<u64, Vec<ModuleKey>>,
     pub(super) host_fds: std::collections::HashSet<u32>,
-    pub(super) once_allowed_fds: std::collections::HashSet<u32>,
+    pub(super) once_allowed_fds: std::collections::HashMap<u32, (Option<u64>, std::time::Instant)>,
     pub(super) once_fs_traces: std::collections::HashSet<u64>,
     pub(super) telemetry: Arc<ModuleTelemetry>,
     limits: TrackedResourceLimiter,
@@ -184,10 +184,6 @@ pub struct HostState {
 impl HostState {
     pub fn bus(&self) -> &Bus {
         &self.bus
-    }
-
-    pub fn module_context(&self) -> &ModuleContext {
-        &self.module_ctx
     }
 
     pub fn module_manifest(&self) -> &ModuleManifest {
@@ -364,7 +360,7 @@ impl HostState {
             ext_state: HashMap::new(),
             active_traces: HashMap::new(),
             host_fds: std::collections::HashSet::new(),
-            once_allowed_fds: std::collections::HashSet::new(),
+            once_allowed_fds: std::collections::HashMap::new(),
             once_fs_traces: std::collections::HashSet::new(),
             telemetry,
             limits,
@@ -560,6 +556,9 @@ impl bindings::ride::kernel::bus::HostDelivery for HostState {
         if let Ok(mut entry) = self.table.delete(rep) {
             self.active_traces.remove(&entry.trace_id);
             self.once_fs_traces.remove(&entry.trace_id);
+            let now = std::time::Instant::now();
+            self.once_allowed_fds
+                .retain(|_, (tid, exp)| *tid != Some(entry.trace_id) && *exp > now);
             if let Some(responder) = entry.responder.take() {
                 if let DeliveryResponder::Unary(tx) = responder {
                     let _ = tx.send(Err(format!(

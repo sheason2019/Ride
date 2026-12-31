@@ -25,7 +25,6 @@ import type {
   PermissionDecision,
   PermissionEnsureMode,
   PermissionEnsureResponse,
-  RemoteModulePreview,
   RuntimeApprovalDecision,
   SharedStateMap,
   SyncedUiModule,
@@ -40,12 +39,11 @@ export interface HostBridge {
   bootRetry?(): Promise<BootStatus>;
   centralSwitch(url: string, secret?: string | null): Promise<BootStatus>;
   centralForget(url: string): Promise<CentralPrefsSnapshot['centrals']>;
-  moduleInstallUrl(spec: string, approve?: string[]): Promise<ModuleReport>;
+  moduleInstallUrl(spec: string): Promise<ModuleReport>;
   moduleInstallBatch?(specs: string[]): Promise<BatchInstallReport>;
-  moduleInspectRemote?(spec: string): Promise<RemoteModulePreview>;
-  moduleInstallBytes(bytes: Uint8Array, approve?: string[]): Promise<ModuleReport>;
-  moduleInstallPath?(path: string, approve?: string[]): Promise<ModuleReport>;
-  moduleSetEnabled(id: string, enabled: boolean, approve?: string[]): Promise<ModuleReport>;
+  moduleInstallBytes(bytes: Uint8Array): Promise<ModuleReport>;
+  moduleInstallPath?(path: string): Promise<ModuleReport>;
+  moduleSetEnabled(id: string, enabled: boolean): Promise<ModuleReport>;
   moduleRemove?(id: string, purge?: boolean): Promise<unknown>;
   moduleVersion?(): Promise<{ peer: unknown; central: unknown }>;
   aboutInfo?(): Promise<AboutReport>;

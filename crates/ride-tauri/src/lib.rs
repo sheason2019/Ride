@@ -102,7 +102,6 @@ pub fn run() {
         commands::modules::modules_list,
         commands::modules::module_install_bytes,
         commands::modules::module_install_path,
-        commands::modules::module_inspect_remote,
         commands::modules::module_install_url,
         commands::modules::module_install_batch,
         commands::modules::candidate_list,

@@ -7,7 +7,6 @@ import '../i18n';
 import i18n from '../i18n';
 import { App } from '../App';
 import { CentralConnectDialog } from '../components/CentralConnectDialog';
-import { looksLikeOciSpec } from '../state/useModuleManager';
 import type { HostBridge } from '../state/hostBridge';
 import type {
   CentralStatusMap,
@@ -672,7 +671,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     await user.click(screen.getByTestId('module-install-url-btn'));
 
     await waitFor(() => {
-      expect(bridge.moduleInstallUrl).toHaveBeenCalledWith('ride-org/ride-std', []);
+      expect(bridge.moduleInstallUrl).toHaveBeenCalledWith('ride-org/ride-std');
       expect(screen.queryByTestId('central-module-install-dialog')).not.toBeInTheDocument();
     });
 
@@ -725,7 +724,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     await user.click(screen.getByTestId('module-install-url-btn'));
 
     await waitFor(() => {
-      expect(bridge.moduleInstallUrl).toHaveBeenCalledWith('ghcr.io/ride/oci-demo', []);
+      expect(bridge.moduleInstallUrl).toHaveBeenCalledWith('ghcr.io/ride/oci-demo');
       expect(screen.queryByTestId('central-module-install-dialog')).not.toBeInTheDocument();
     });
   });
@@ -796,7 +795,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
       expect(screen.queryByTestId('central-module-install-dialog')).not.toBeInTheDocument();
     });
     expect(moduleInstallUrl).toHaveBeenCalledTimes(2);
-    expect(moduleInstallUrl).toHaveBeenCalledWith('org/demo', []);
+    expect(moduleInstallUrl).toHaveBeenCalledWith('org/demo');
   });
 
   it('disables install submit and cancel while installation is in flight', async () => {
@@ -1642,7 +1641,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     await user.click(screen.getByTestId('module-install-url-btn'));
 
     await waitFor(() => {
-      expect(moduleInstallUrl).toHaveBeenCalledWith('ghcr.io/example/starter-pack', []);
+      expect(moduleInstallUrl).toHaveBeenCalledWith('ghcr.io/example/starter-pack');
       expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
       expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
       expect(screen.getByTestId('central-enter-server-btn')).toBeEnabled();
@@ -1654,18 +1653,6 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
       expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
     });
-  });
-
-  it('recognizes owner/repo and github:owner/repo shorthands in looksLikeOciSpec consistently with backend is_oci_spec', () => {
-    expect(looksLikeOciSpec('ghcr.io/sheason2019/ride-std')).toBe(true);
-    expect(looksLikeOciSpec('oci://localhost:5000/org/module:v1')).toBe(true);
-    expect(looksLikeOciSpec('owner/repo')).toBe(true);
-    expect(looksLikeOciSpec('owner/repo@v0.1.0')).toBe(true);
-    expect(looksLikeOciSpec('github:owner/repo')).toBe(true);
-    expect(looksLikeOciSpec('github.com/owner/repo@v0.1.0')).toBe(true);
-    expect(looksLikeOciSpec('./dist/module.oci.tar')).toBe(false);
-    expect(looksLikeOciSpec('https://example.com/module.zip')).toBe(false);
-    expect(looksLikeOciSpec('/tmp/module.oci')).toBe(false);
   });
 
   it('paints the connect dialog primary action as solid primary', async () => {

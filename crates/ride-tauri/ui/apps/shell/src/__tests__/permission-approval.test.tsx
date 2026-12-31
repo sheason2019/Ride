@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '../i18n';
 import i18n from '../i18n';
@@ -7,6 +7,7 @@ import App from '../App';
 import type { HostBridge } from '../state/hostBridge';
 import type { HostEventFrame, ModuleView, PendingApprovalRequest } from '../state/hostTypes';
 import { ModuleFrame } from '../components/ModuleFrame';
+import { PermissionApprovalDialog } from '../components/PermissionApprovalDialog';
 import { attachModuleFrameGuest } from './fixtures/moduleFrameHarness';
 
 function makeRuntimeBridge(
@@ -474,6 +475,7 @@ describe('Unified permission model UI (runtime approval & grant controls)', () =
     // Caller side shows clickable mirror link back to the provider module (peer -> chat -> peer)
     const providerLink = screen.getByTestId('module-perm-provider-link-peer/media/read');
     expect(providerLink).toHaveTextContent('from ride-std-peer');
+    expect(within(providerLink).getByText('ride-std-peer').className).toContain('font-mono');
     await user.click(providerLink);
     await waitFor(() => {
       expect(screen.getByTestId('module-detail-header')).toHaveTextContent(peerId);
@@ -499,5 +501,37 @@ describe('Unified permission model UI (runtime approval & grant controls)', () =
     await waitFor(() => {
       expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
     });
+  });
+
+  it('formats CJK-Latin spacing and deduplicates description in PermissionApprovalDialog reason under zh locale', async () => {
+    await i18n.changeLanguage('zh');
+    const req: PendingApprovalRequest = {
+      request_id: 'req-cjk',
+      caller: 'ghcr.io/sheason2019/ride-std-ext-dispatch',
+      provider: 'host/kernel',
+      permission: 'kernel/host/fs',
+      description: '读写宿主机文件',
+      reason: '需要访问MCP服务配置',
+      detail: 'open /etc/hosts',
+      call_chain: ['ghcr.io/sheason2019/ride-std-ext-dispatch'],
+      channel: 'kernel/host/fs',
+      created_at_ms: 1,
+      expires_at_ms: 2,
+    };
+    const { rerender } = render(
+      <PermissionApprovalDialog
+        pending={[req]}
+        onResolve={vi.fn().mockResolvedValue(true)}
+      />,
+    );
+    expect(screen.getByText('需要访问 MCP 服务配置')).toBeInTheDocument();
+
+    rerender(
+      <PermissionApprovalDialog
+        pending={[{ ...req, request_id: 'req-dup', reason: '读写宿主机文件' }]}
+        onResolve={vi.fn().mockResolvedValue(true)}
+      />,
+    );
+    expect(screen.queryByText('读写宿主机文件')).not.toBeInTheDocument();
   });
 });

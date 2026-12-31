@@ -178,16 +178,13 @@ impl WasmRuntime {
     pub fn prepare_module_cached<F>(
         &self,
         manifest: ModuleManifest,
-        mut module_ctx: ModuleContext,
+        module_ctx: ModuleContext,
         cache_key: &str,
         load_bytes: F,
     ) -> Result<WasmModule, String>
     where
         F: FnOnce() -> Result<Vec<u8>, String>,
     {
-        if module_ctx.asyncapi.is_none() {
-            module_ctx.asyncapi = manifest.compiled_asyncapi();
-        }
         let (verified_key, component) = if crate::foundation::is_valid_sha256_hex(cache_key) {
             let comp = self.load_or_compile_component(cache_key, load_bytes)?;
             (cache_key.to_string(), comp)

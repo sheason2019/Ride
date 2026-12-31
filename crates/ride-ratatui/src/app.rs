@@ -128,6 +128,9 @@ impl TuiAppHost {
         );
         let saved = ride_kernel::auth::list_centrals(host.paths.root());
         host.central_screen.set_saved_centrals(saved);
+        if let Some(list) = host.module_views_rx.borrow().clone() {
+            host.central_screen.set_modules(list);
+        }
         host.sync_tui_routes();
         host.enqueue_probe_centrals();
         let retained = host.peer.last_sync_warning();
@@ -700,8 +703,12 @@ mod tests {
         peer.shutdown();
     }
 
-    #[test]
-    fn sync_warning_toast_surfaces_retained_warning_and_distinguishes_hot_reload() {
+    fn test_tui_host() -> (
+        tempfile::TempDir,
+        tokio::runtime::Runtime,
+        KernelRuntime,
+        TuiAppHost,
+    ) {
         let tmp = tempfile::tempdir().unwrap();
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -716,7 +723,7 @@ mod tests {
             .expect("start peer");
         let registry = Arc::new(TuiRouteRegistry::new());
         let clipboard = Arc::new(MemoryClipboard::default());
-        let mut host = TuiAppHost::new(
+        let host = TuiAppHost::new(
             peer.clone(),
             registry,
             clipboard,
@@ -725,6 +732,12 @@ mod tests {
             },
         )
         .unwrap();
+        (tmp, rt, peer, host)
+    }
+
+    #[test]
+    fn sync_warning_toast_surfaces_retained_warning_and_distinguishes_hot_reload() {
+        let (_tmp, _rt, peer, mut host) = test_tui_host();
         assert!(host.toast.current().is_none());
 
         // Retained warning produced before subscription is surfaced once.
@@ -751,6 +764,61 @@ mod tests {
         assert!(
             text.contains("热更新部分异常") && text.contains("partial fault"),
             "{text}"
+        );
+        peer.shutdown();
+    }
+
+    #[test]
+    fn open_module_detail_screen_keeps_permission_focus_across_async_list_refresh() {
+        let (_tmp, _rt, peer, mut host) = test_tui_host();
+
+        let views = vec![ride_kernel::ModuleView {
+            id: "local/late-mod".into(),
+            storage_key: "local_late_mod".into(),
+            version: "1.0.0".into(),
+            protocol: "0.1.2".into(),
+            shells: std::collections::BTreeMap::new(),
+            enabled: true,
+            disabled: false,
+            explicit: true,
+            defined_permissions: Vec::new(),
+            required_permissions: vec![ride_kernel::PermissionGrantView {
+                permission: "kernel/host/exec".into(),
+                provider: "host/kernel".into(),
+                description: "Host Exec".into(),
+                reason: String::new(),
+                default_permission: ride_kernel::DefaultPermission::Approve,
+                in_allow_list: false,
+                optional: false,
+                decision: Some(ride_kernel::PermissionDecision::Deny),
+            }],
+            has_wasm: true,
+            has_assets: false,
+            essential: false,
+            order: 0,
+            source: ride_kernel::module::ModuleSource::Binary,
+            installed_at: String::new(),
+            warnings: Vec::new(),
+            last_error: None,
+        }];
+        host.central_screen.begin_busy("正在刷新…");
+        host.open_module_detail_screen("local/late-mod", Some("kernel/host/exec"));
+        host.handle_job_result(central::CentralJobResult::ModulesListed(Ok(views.clone())));
+        host.handle_job_result(central::CentralJobResult::ModulesListed(Ok(views)));
+        assert_eq!(
+            host.central_screen.sub_view(),
+            crate::screens::CentralSubView::Module
+        );
+        let action = host
+            .central_screen
+            .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), true);
+        assert_eq!(
+            action,
+            crate::screens::CentralAction::SetPermissionGrant {
+                module: "local/late-mod".into(),
+                permission: "kernel/host/exec".into(),
+                decision: ride_kernel::PermissionDecision::Allow,
+            }
         );
         peer.shutdown();
     }

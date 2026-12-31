@@ -39,7 +39,7 @@ flowchart TB
 
 - **零内置引擎微内核**：`ride-kernel` 零内嵌 WASM。官方模块（`ride-std`、`ride-std-ext`）与第三方模块完全平等，统一以确定性 OCI 1.1 制品与内容寻址存储（`<home>/blobs/sha256/`）挂载至 `<home>/modules/*/`。
 - **单一事实源 + 单端口协议栈**：会话状态持久化在 `ride-std-agent` 内部的 guest 侧 SQLite 中（`ride-kernel` 零宿主 SQLite 依赖），经 `GET /zenoh` 通过 `agent/events/catchup`、`agent/events/page` 与 `agent/events/live/{agentId}` 增量同步至 Peer 副本，Peer 再经 `peer/session/stream` 向界面实时推送。`.wasm` 构件经 `GET /blobs/{sha256}` 下发；Central 经 `<storage_key>.*` 子域或 `X-Ride-Module: <storage_key>` 路由鉴权后的模块 HTTP 请求，Peer 回环网关则通过带 MAC 签名的隔离源（`http://<storage_key>-<ticket>.localhost:<port>`）向 WebView `<iframe>` 提供界面。
-- **AsyncAPI 3.0 契约与能力 ACL**：每个模块必须在 `module.json` 中显式声明收发通道、传输语义（`request`、`request_stream`、`gather`、`publish`、`liveliness`、`virtual`）、位置约束（`central`、`local`、`any`）与 Payload JSON Schema。宿主机能力（`kernel/host/fs`、`kernel/host/exec`、`kernel/host/env`、`kernel/clipboard/*`）统一建模为受审批保护的虚拟通道。
+- **AsyncAPI 3.0 契约与能力 ACL**：每个模块必须在 `module.json` 中显式声明收发通道、传输语义（`request`、`request_stream`、`gather`、`publish`、`liveliness`、`virtual`）、位置约束（`central`、`local`、`any`）与 Payload JSON Schema。宿主机能力（`kernel/host/fs`、`kernel/host/exec`、`kernel/clipboard/*`）统一建模为受审批保护的虚拟通道。
 - **纯声明式开源归属**：宿主与模块各自维护静态 `license.json`，打包为 OCI 层 `application/vnd.ride.license.v1+json`，由 `ride about` 与图形界面「关于」页自动聚合呈现。
 
 传输帧格式、会话投影与通道 ACL 细则请参见 [`docs/sync-protocol.md`](docs/sync-protocol.md)。
@@ -48,7 +48,7 @@ flowchart TB
 
 统一发布至 GHCR（包路径 `ghcr.io/sheason2019/<module>`，正式版对齐 `:protocol-0.1.2`，预发布版位于 `:nightly`），并由 `ghcr.io/sheason2019/ride-candidates` 索引。
 
-### 核心套件 — `ghcr.io/sheason2019/ride-std`
+### 核心模块（`ride-std/*`）
 
 | 模块包 | 职责说明 |
 | --- | --- |
@@ -57,7 +57,7 @@ flowchart TB
 | `ride-std-peer` | Peer 会话副本、按视口懒解码的 `PromptView` 视图投影、斜杠命令与会话控制 RPC |
 | `ride-std-chat` | 同构聊天界面（Web iframe 与基于 `ratatui.wit` 的声明式 TUI）及共享配置协调器 |
 
-### 扩展套件 — `ghcr.io/sheason2019/ride-std-ext`
+### 扩展模块（`ride-std-ext/*`）
 
 | 模块包 | 职责说明 |
 | --- | --- |
@@ -94,9 +94,9 @@ cargo build --release -p ride-cli
 # 桌面端 GUI（可选）：
 # (cd crates/ride-tauri && ./ui/node_modules/.bin/tauri build)
 
-# 3. 启动 Central 并热安装本地构建的 OCI 模块包
+# 3. 启动 Central 并热安装本地构建的 OCI 模块（ride-std-chat 会自动解析核心依赖）
 ./target/release/ride central &
-./target/release/ride module install ./dist/ride-std.oci
+./target/release/ride module install ./dist/ride-std-chat.oci
 ./target/release/ride doctor
 ./target/release/ride
 ```

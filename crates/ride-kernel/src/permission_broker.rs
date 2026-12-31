@@ -2,6 +2,7 @@
 //! control plane (single Zenoh bus, zero polling).
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -80,8 +81,18 @@ struct PendingEntry {
     tx: oneshot::Sender<RuntimeApprovalDecision>,
 }
 
-type CoalescedOutcome = Result<RuntimeApprovalDecision, String>;
-type InFlightMap = BTreeMap<(String, String), watch::Receiver<Option<CoalescedOutcome>>>;
+#[derive(Clone)]
+enum CoalescedError {
+    Forbidden(String),
+    Internal(String),
+}
+type CoalescedOutcome = Result<RuntimeApprovalDecision, CoalescedError>;
+struct InFlightPrompt {
+    rx: watch::Receiver<Option<CoalescedOutcome>>,
+    waiters: Arc<AtomicUsize>,
+    abort: tokio::task::AbortHandle,
+}
+type InFlightMap = BTreeMap<(String, String), InFlightPrompt>;
 
 /// Central-side broker coordinating live runtime approval prompts across all
 /// connected GUI / TUI / CLI shells.
@@ -155,7 +166,19 @@ impl ApprovalBroker {
             call_chain,
             timeout_ms,
         } = req;
-        let timeout = timeout_ms
+        // Re-check latest persisted grant before enqueuing to avoid cross-node race double-prompts.
+        if let Some((_, grants)) = bus.module_contract_snapshot(&ModuleKey::new(&caller)) {
+            match crate::permissions::lookup_grant(&grants, &permission) {
+                Some(PermissionDecision::Allow) => return Ok(RuntimeApprovalDecision::AllowAlways),
+                Some(PermissionDecision::Deny) => {
+                    return Err(KernelError::Forbidden(format!(
+                        "access to channel `{permission}` was denied for module `{caller}`"
+                    )));
+                }
+                _ => {}
+            }
+        }
+        let caller_timeout = timeout_ms
             .map(Duration::from_millis)
             .unwrap_or(DEFAULT_PROMPT_TIMEOUT)
             .min(DEFAULT_PROMPT_TIMEOUT);
@@ -180,8 +203,8 @@ impl ApprovalBroker {
             .unwrap_or_default();
 
         let now_ms = now_unix_ms();
-        let expires_at_ms =
-            now_ms.saturating_add(u64::try_from(timeout.as_millis()).unwrap_or(120_000));
+        let expires_at_ms = now_ms
+            .saturating_add(u64::try_from(DEFAULT_PROMPT_TIMEOUT.as_millis()).unwrap_or(120_000));
         let request_id = uuid::Uuid::new_v4().to_string();
         let inflight_key = (caller.clone(), permission.clone());
 
@@ -199,18 +222,20 @@ impl ApprovalBroker {
             expires_at_ms,
         };
 
-        enum PromptSlot {
-            Leader(
-                oneshot::Receiver<RuntimeApprovalDecision>,
-                watch::Sender<Option<CoalescedOutcome>>,
-            ),
-            Follower(watch::Receiver<Option<CoalescedOutcome>>),
-        }
-
-        let slot = {
+        let mut waiter = {
             let mut inflight = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(rx) = inflight.get(&inflight_key) {
-                PromptSlot::Follower(rx.clone())
+            if let Some(existing) = inflight
+                .get(&inflight_key)
+                .filter(|e| e.rx.borrow().is_none())
+            {
+                existing.waiters.fetch_add(1, Ordering::AcqRel);
+                PromptWaiterGuard {
+                    broker: Arc::clone(self),
+                    inflight_key: inflight_key.clone(),
+                    waiters: Arc::clone(&existing.waiters),
+                    rx: existing.rx.clone(),
+                    abort: existing.abort.clone(),
+                }
             } else {
                 let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
                 let caller_count = guard
@@ -224,55 +249,80 @@ impl ApprovalBroker {
                 }
                 let (tx, rx) = oneshot::channel();
                 let (done_tx, done_rx) = watch::channel(None);
-                inflight.insert(inflight_key.clone(), done_rx);
+                let waiters = Arc::new(AtomicUsize::new(1));
                 guard.insert(request_id.clone(), PendingEntry { request, tx });
-                PromptSlot::Leader(rx, done_tx)
+                drop(guard);
+                let driver_args = PromptDriverArgs {
+                    bus: bus.clone(),
+                    request_id,
+                    inflight_key: inflight_key.clone(),
+                    waiters: Arc::clone(&waiters),
+                    rx,
+                    done_tx,
+                    timeout: DEFAULT_PROMPT_TIMEOUT,
+                };
+                let broker_drv = Arc::clone(self);
+                let abort = wasm_executor()
+                    .spawn(async move {
+                        broker_drv.await_leader_prompt(driver_args).await;
+                    })
+                    .abort_handle();
+                inflight.insert(
+                    inflight_key.clone(),
+                    InFlightPrompt {
+                        rx: done_rx.clone(),
+                        waiters: Arc::clone(&waiters),
+                        abort: abort.clone(),
+                    },
+                );
+                PromptWaiterGuard {
+                    broker: Arc::clone(self),
+                    inflight_key: inflight_key.clone(),
+                    waiters,
+                    rx: done_rx,
+                    abort,
+                }
             }
         };
 
-        let mut follower_rx = match slot {
-            PromptSlot::Leader(rx, done_tx) => {
-                return self
-                    .await_leader_prompt(bus, request_id, inflight_key, rx, done_tx, timeout)
-                    .await;
-            }
-            PromptSlot::Follower(rx) => rx,
-        };
         let cancelled_msg = format!("permission `{permission}` prompt was cancelled");
-        let awaited = tokio::time::timeout(timeout, async move {
+        let awaited = tokio::time::timeout(caller_timeout, async {
             loop {
-                if let Some(outcome) = follower_rx.borrow_and_update().clone() {
+                if let Some(outcome) = waiter.rx.borrow_and_update().clone() {
                     return outcome;
                 }
-                if follower_rx.changed().await.is_err() {
-                    return Err(cancelled_msg);
+                if waiter.rx.changed().await.is_err() {
+                    return Err(CoalescedError::Forbidden(cancelled_msg));
                 }
             }
         })
         .await;
         match awaited {
             Ok(Ok(decision)) => Ok(decision),
-            Ok(Err(msg)) => Err(KernelError::Forbidden(msg)),
+            Ok(Err(CoalescedError::Forbidden(msg))) => Err(KernelError::Forbidden(msg)),
+            Ok(Err(CoalescedError::Internal(msg))) => Err(KernelError::internal(msg)),
             Err(_) => Err(KernelError::Forbidden(format!(
                 "permission `{permission}` approval timed out"
             ))),
         }
     }
 
-    async fn await_leader_prompt(
-        self: &Arc<Self>,
-        bus: &Bus,
-        request_id: String,
-        inflight_key: (String, String),
-        rx: oneshot::Receiver<RuntimeApprovalDecision>,
-        done_tx: watch::Sender<Option<CoalescedOutcome>>,
-        timeout: Duration,
-    ) -> Result<RuntimeApprovalDecision, KernelError> {
+    async fn await_leader_prompt(self: &Arc<Self>, args: PromptDriverArgs) {
+        let PromptDriverArgs {
+            bus,
+            request_id,
+            inflight_key,
+            waiters,
+            rx,
+            done_tx,
+            timeout,
+        } = args;
         let (caller, permission) = inflight_key.clone();
         let mut cleanup = PendingCleanupGuard {
             broker: Arc::clone(self),
             request_id,
             inflight_key,
+            waiters,
             done_tx: Some(done_tx),
         };
         self.broadcast_pending();
@@ -281,20 +331,20 @@ impl ApprovalBroker {
             Ok(Ok(decision)) => decision,
             Ok(Err(_)) => {
                 let msg = format!("permission `{permission}` prompt was cancelled");
-                cleanup.finish(Err(msg.clone()));
-                return Err(KernelError::Forbidden(msg));
+                cleanup.finish(Err(CoalescedError::Forbidden(msg)));
+                return;
             }
             Err(_) => {
                 let msg = format!("permission `{permission}` approval timed out");
-                cleanup.finish(Err(msg.clone()));
-                return Err(KernelError::Forbidden(msg));
+                cleanup.finish(Err(CoalescedError::Forbidden(msg)));
+                return;
             }
         };
 
         // Persist `AllowAlways` / `DenyAlways` on Central and update live Bus grants.
         let persist_res = match decision {
             RuntimeApprovalDecision::AllowAlways => persist_runtime_decision(
-                bus,
+                &bus,
                 &caller,
                 &permission,
                 PermissionDecision::Allow,
@@ -304,7 +354,7 @@ impl ApprovalBroker {
                 format!("failed to persist `AllowAlways` for `{caller}` on `{permission}`: {err}")
             }),
             RuntimeApprovalDecision::DenyAlways => {
-                persist_runtime_decision(bus, &caller, &permission, PermissionDecision::Deny)
+                persist_runtime_decision(&bus, &caller, &permission, PermissionDecision::Deny)
                     .await
                     .map_err(|err| {
                         format!(
@@ -315,12 +365,11 @@ impl ApprovalBroker {
             RuntimeApprovalDecision::AllowOnce | RuntimeApprovalDecision::DenyOnce => Ok(()),
         };
         if let Err(msg) = persist_res {
-            cleanup.finish(Err(msg.clone()));
-            return Err(KernelError::internal(msg));
+            cleanup.finish(Err(CoalescedError::Internal(msg)));
+            return;
         }
 
         cleanup.finish(Ok(decision));
-        Ok(decision)
     }
 
     fn broadcast_pending(&self) {
@@ -386,20 +435,68 @@ impl ApprovalBroker {
     }
 }
 
+struct PromptDriverArgs {
+    bus: Bus,
+    request_id: String,
+    inflight_key: (String, String),
+    waiters: Arc<AtomicUsize>,
+    rx: oneshot::Receiver<RuntimeApprovalDecision>,
+    done_tx: watch::Sender<Option<CoalescedOutcome>>,
+    timeout: Duration,
+}
+
+struct PromptWaiterGuard {
+    broker: Arc<ApprovalBroker>,
+    inflight_key: (String, String),
+    waiters: Arc<AtomicUsize>,
+    rx: watch::Receiver<Option<CoalescedOutcome>>,
+    abort: tokio::task::AbortHandle,
+}
+
+impl Drop for PromptWaiterGuard {
+    fn drop(&mut self) {
+        let mut inflight = self
+            .broker
+            .in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if self.waiters.fetch_sub(1, Ordering::AcqRel) == 1 && self.rx.borrow().is_none() {
+            if inflight
+                .get(&self.inflight_key)
+                .is_some_and(|e| Arc::ptr_eq(&e.waiters, &self.waiters))
+            {
+                inflight.remove(&self.inflight_key);
+            }
+            self.abort.abort();
+        }
+    }
+}
+
 struct PendingCleanupGuard {
     broker: Arc<ApprovalBroker>,
     request_id: String,
     inflight_key: (String, String),
+    waiters: Arc<AtomicUsize>,
     done_tx: Option<watch::Sender<Option<CoalescedOutcome>>>,
 }
 
 impl PendingCleanupGuard {
-    fn finish(&mut self, outcome: CoalescedOutcome) {
-        self.broker
+    fn remove_inflight_if_current(&self) {
+        let mut inflight = self
+            .broker
             .in_flight
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.inflight_key);
+            .unwrap_or_else(|e| e.into_inner());
+        if inflight
+            .get(&self.inflight_key)
+            .is_some_and(|e| Arc::ptr_eq(&e.waiters, &self.waiters))
+        {
+            inflight.remove(&self.inflight_key);
+        }
+    }
+
+    fn finish(&mut self, outcome: CoalescedOutcome) {
+        self.remove_inflight_if_current();
         if let Some(tx) = self.done_tx.take() {
             let _ = tx.send(Some(outcome));
         }
@@ -408,16 +505,12 @@ impl PendingCleanupGuard {
 
 impl Drop for PendingCleanupGuard {
     fn drop(&mut self) {
-        self.broker
-            .in_flight
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.inflight_key);
+        self.remove_inflight_if_current();
         if let Some(tx) = self.done_tx.take() {
-            let _ = tx.send(Some(Err(format!(
+            let _ = tx.send(Some(Err(CoalescedError::Forbidden(format!(
                 "permission `{}` prompt was cancelled",
                 self.inflight_key.1
-            ))));
+            )))));
         }
         let removed = self
             .broker
@@ -448,12 +541,18 @@ async fn persist_runtime_decision(
 }
 
 pub(crate) fn collect_all_definitions(bus: &Bus) -> Vec<PermissionDefinitionView> {
-    if let Some(loader) = bus_loader(bus)
-        && let Ok(defs) = loader.list_permission_definitions()
+    let mut defs = bus.all_permission_definitions();
+    if bus.role() == NodeRole::Central
+        && let Some(loader) = bus_loader(bus)
+        && let Ok(extra) = loader.list_permission_definitions()
     {
-        return defs;
+        for def in extra {
+            if !defs.iter().any(|existing| existing.id == def.id) {
+                defs.push(def);
+            }
+        }
     }
-    bus.all_permission_definitions()
+    defs
 }
 
 pub(crate) fn now_unix_ms() -> u64 {
@@ -945,5 +1044,65 @@ mod tests {
                 .is_empty(),
             "failed persistence must not mutate live Bus grants"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn coalesced_prompt_survives_first_caller_cancellation_and_fast_paths_allow() {
+        let orch = Orchestrator::default();
+        let bus = orch.bus();
+        let broker = bus.approval_broker();
+        let manifest = crate::wasm::tests::virtual_manifest(
+            "local/coalesce-mod",
+            &[crate::permissions::VIRTUAL_HOST_FS],
+        );
+        crate::wasm::tests::mount_stub_manifest(&orch, manifest, PermissionGrants::default());
+
+        let mk_req = |timeout_ms| PermissionPrompt {
+            caller: "local/coalesce-mod".into(),
+            permission: crate::permissions::VIRTUAL_HOST_FS.into(),
+            channel: Some(crate::permissions::VIRTUAL_HOST_FS.into()),
+            detail: None,
+            call_chain: vec!["local/coalesce-mod".into()],
+            timeout_ms: Some(timeout_ms),
+        };
+
+        let first = {
+            let broker = Arc::clone(&broker);
+            let bus = bus.clone();
+            tokio::spawn(async move { broker.prompt(&bus, mk_req(80)).await })
+        };
+        let second = {
+            let broker = Arc::clone(&broker);
+            let bus = bus.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                broker.prompt(&bus, mk_req(5_000)).await
+            })
+        };
+
+        // First caller times out at 80ms; second caller MUST keep the pending request alive.
+        let first_res = first.await.unwrap();
+        assert!(matches!(first_res, Err(KernelError::Forbidden(_))));
+        let pending = broker.list_pending();
+        assert_eq!(
+            pending.len(),
+            1,
+            "pending prompt must stay alive for follower"
+        );
+        assert!(broker.resolve(&pending[0].request_id, RuntimeApprovalDecision::AllowOnce));
+        assert_eq!(
+            second.await.unwrap().expect("follower receives AllowOnce"),
+            RuntimeApprovalDecision::AllowOnce
+        );
+
+        // Once Allow is live on the bus, prompt() fast-paths without enqueuing a duplicate dialog.
+        bus.update_module_grant(
+            &ModuleKey::new("local/coalesce-mod"),
+            crate::permissions::VIRTUAL_HOST_FS,
+            PermissionDecision::Allow,
+        );
+        let fast = broker.prompt(&bus, mk_req(5_000)).await.unwrap();
+        assert_eq!(fast, RuntimeApprovalDecision::AllowAlways);
+        assert!(broker.list_pending().is_empty());
     }
 }

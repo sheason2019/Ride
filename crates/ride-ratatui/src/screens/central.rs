@@ -124,10 +124,7 @@ pub enum CentralAction {
     },
     ProbeCentrals(Vec<String>),
     Install(String),
-    Enable {
-        module: String,
-        approve: Vec<String>,
-    },
+    Enable(String),
     Disable(String),
     UpgradeModule {
         module: String,
@@ -162,6 +159,7 @@ pub struct CentralScreen {
     pub(super) module_cursor: usize,
     pub(super) module_scroll: Cell<usize>,
     pub(super) detail_module_id: String,
+    pub(super) pending_focus_permission: Option<String>,
     pub(super) module_action_idx: usize,
     pub(super) module_focus: ModuleDetailFocus,
     pub(super) module_follow_focus: Cell<bool>,
@@ -202,6 +200,7 @@ impl Default for CentralScreen {
             module_cursor: 0,
             module_scroll: Cell::new(0),
             detail_module_id: String::new(),
+            pending_focus_permission: None,
             module_action_idx: 0,
             module_focus: ModuleDetailFocus::Actions,
             module_follow_focus: Cell::new(false),
@@ -244,6 +243,7 @@ impl CentralScreen {
     pub fn open_from_workspace(&mut self) {
         let same = self.detail_matches_active();
         self.sub_view = CentralSubView::Detail;
+        self.pending_focus_permission = None;
         self.detail_is_local = self.active_is_local;
         self.detail_url = self.active_url.clone();
         self.panel = None;
@@ -339,9 +339,31 @@ impl CentralScreen {
         self.clamp_module_cursor();
         if self.sub_view == CentralSubView::Module {
             if !self.modules.iter().any(|m| m.id == self.detail_module_id) {
-                self.sub_view = CentralSubView::Detail;
-                self.detail_module_id.clear();
-                self.module_focus = ModuleDetailFocus::Actions;
+                if self.busy.is_none() {
+                    self.sub_view = CentralSubView::Detail;
+                    self.detail_module_id.clear();
+                    self.pending_focus_permission = None;
+                    self.module_focus = ModuleDetailFocus::Actions;
+                }
+            } else if let Some(perm) = self.pending_focus_permission.take() {
+                if let Some(pos) = self
+                    .filtered_modules()
+                    .iter()
+                    .position(|(_, m)| m.id == self.detail_module_id)
+                {
+                    self.module_cursor = pos;
+                    self.detail_zone = DetailZone::Modules;
+                }
+                if let Some(idx) = self.detail_module().and_then(|v| {
+                    v.required_permissions
+                        .iter()
+                        .position(|g| g.permission == perm)
+                }) {
+                    self.module_focus = ModuleDetailFocus::Permission { idx, choice: 0 };
+                    self.module_follow_focus.set(true);
+                } else {
+                    self.clamp_module_detail_focus();
+                }
             } else {
                 self.clamp_module_detail_focus();
             }
@@ -356,10 +378,11 @@ impl CentralScreen {
         let perm_len = view.required_permissions.len();
         let ch_len = view.defined_permissions.len();
         self.module_focus = match self.module_focus {
-            ModuleDetailFocus::Permission { idx, .. } if idx < perm_len => {
-                let g = &view.required_permissions[idx];
-                let choice = decision_to_choice(effective_grant_decision(g));
-                ModuleDetailFocus::Permission { idx, choice }
+            ModuleDetailFocus::Permission { idx, choice } if idx < perm_len => {
+                ModuleDetailFocus::Permission {
+                    idx,
+                    choice: choice.min(2),
+                }
             }
             ModuleDetailFocus::Channel(idx) if idx < ch_len => ModuleDetailFocus::Channel(idx),
             _ => ModuleDetailFocus::Actions,
@@ -391,17 +414,25 @@ impl CentralScreen {
             self.module_cursor = pos;
             self.detail_zone = DetailZone::Modules;
         }
-        let target_perm_idx = permission.and_then(|perm| {
-            self.detail_module().and_then(|v| {
-                v.required_permissions
+        let detail_lookup = self.detail_module().map(|view| {
+            permission.and_then(|perm| {
+                view.required_permissions
                     .iter()
                     .position(|g| g.permission == perm)
             })
         });
-        if let Some(idx) = target_perm_idx {
-            self.module_focus = ModuleDetailFocus::Permission { idx, choice: 0 };
-            self.module_follow_focus.set(true);
+        if let Some(target_perm_idx) = detail_lookup {
+            self.pending_focus_permission = None;
+            if let Some(idx) = target_perm_idx {
+                self.module_focus = ModuleDetailFocus::Permission { idx, choice: 0 };
+                self.module_follow_focus.set(true);
+            } else {
+                self.module_focus = ModuleDetailFocus::Actions;
+                self.module_follow_focus.set(false);
+                self.module_detail_scroll.set(0);
+            }
         } else {
+            self.pending_focus_permission = permission.map(str::to_string);
             self.module_focus = ModuleDetailFocus::Actions;
             self.module_follow_focus.set(false);
             self.module_detail_scroll.set(0);
@@ -620,7 +651,10 @@ impl CentralScreen {
             if matches!(key.code, KeyCode::Esc | KeyCode::Backspace) {
                 match self.sub_view {
                     CentralSubView::Detail => self.sub_view = CentralSubView::List,
-                    CentralSubView::Module => self.sub_view = CentralSubView::Detail,
+                    CentralSubView::Module => {
+                        self.sub_view = CentralSubView::Detail;
+                        self.pending_focus_permission = None;
+                    }
                     CentralSubView::List => {}
                 }
                 self.busy = None;

@@ -590,18 +590,18 @@ async fn install(
     };
     if no_mount {
         report = peer.set_enabled(&report.id, false, &[]).await?;
-    } else if yes
-        && let Ok(all) = peer.list().await
-        && let Some(view) = all.iter().find(|m| m.id == report.id)
-    {
-        let grantable: Vec<String> = view
-            .required_permissions
-            .iter()
-            .filter(|g| g.decision != Some(PermissionDecision::Allow))
-            .map(|g| g.permission.clone())
-            .collect();
-        if !grantable.is_empty() {
-            report = peer.set_enabled(&report.id, true, &grantable).await?;
+    } else if yes {
+        let all = peer.list().await?;
+        if let Some(view) = all.iter().find(|m| m.id == report.id) {
+            let grantable: Vec<String> = view
+                .required_permissions
+                .iter()
+                .filter(|g| g.decision != Some(PermissionDecision::Allow))
+                .map(|g| g.permission.clone())
+                .collect();
+            if !grantable.is_empty() {
+                report = peer.set_enabled(&report.id, true, &grantable).await?;
+            }
         }
     }
     print_report(&report);

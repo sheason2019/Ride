@@ -8,6 +8,7 @@ use ride_kernel::module::{ModuleSource, ModuleView};
 use ride_kernel::{CentralEntry, ConnectionState, ModuleSyncState};
 use unicode_width::UnicodeWidthStr;
 
+use super::central::ModuleDetailFocus;
 use super::{CentralAction, CentralProbeStatus, CentralScreen, CentralSubView, DetailZone};
 use crate::engine::{SurfaceTheme, ThemeBrightness, apply_backdrop_scrim, paint_card_shadow};
 
@@ -19,7 +20,7 @@ pub(super) fn ch(c: char) -> KeyEvent {
     KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
 }
 
-pub(super) fn buf_to_text(buf: &Buffer) -> String {
+pub(crate) fn buf_to_text(buf: &Buffer) -> String {
     let mut out = String::new();
     for y in 0..buf.area.height {
         let mut x = 0u16;
@@ -325,10 +326,7 @@ fn page2_dual_zones_expanded_module_card_filter_and_modals() {
     assert!(!mod_text.contains("p 审批权限"), "{mod_text}");
     assert_eq!(
         screen.handle_key(ch(' '), true),
-        CentralAction::Enable {
-            module: "ghcr.io/acme/tool-runner".to_string(),
-            approve: vec![],
-        }
+        CentralAction::Enable("ghcr.io/acme/tool-runner".to_string())
     );
 
     screen.finish_ok("ok");
@@ -571,32 +569,31 @@ fn enabled_module_with_last_error_renders_error_badge_instead_of_enabled() {
     assert!(!text.contains("已启用"), "must not show enabled:\n{text}");
 }
 
+fn host_perm_grant(
+    permission: &str,
+    description: &str,
+    decision: Option<ride_kernel::PermissionDecision>,
+) -> ride_kernel::PermissionGrantView {
+    ride_kernel::PermissionGrantView {
+        permission: permission.into(),
+        provider: "host/kernel".into(),
+        description: description.into(),
+        reason: String::new(),
+        default_permission: ride_kernel::DefaultPermission::Approve,
+        in_allow_list: false,
+        optional: false,
+        decision,
+    }
+}
+
 #[test]
 fn open_module_detail_focuses_target_permission_and_all_perms_are_ternary() {
     let mut screen = CentralScreen::default();
     connect_local(&mut screen);
     screen.set_modules(vec![ModuleView {
         required_permissions: vec![
-            ride_kernel::PermissionGrantView {
-                permission: "kernel/host/fs".into(),
-                provider: "host/kernel".into(),
-                description: "Host FS".into(),
-                reason: String::new(),
-                default_permission: ride_kernel::DefaultPermission::Approve,
-                in_allow_list: false,
-                optional: false,
-                decision: None,
-            },
-            ride_kernel::PermissionGrantView {
-                permission: "kernel/host/exec".into(),
-                provider: "host/kernel".into(),
-                description: "Host Exec".into(),
-                reason: String::new(),
-                default_permission: ride_kernel::DefaultPermission::Approve,
-                in_allow_list: false,
-                optional: false,
-                decision: None,
-            },
+            host_perm_grant("kernel/host/fs", "Host FS", None),
+            host_perm_grant("kernel/host/exec", "Host Exec", None),
         ],
         ..base_module_view("local/risky-mod", "1.0.0")
     }]);
@@ -629,6 +626,50 @@ fn open_module_detail_focuses_target_permission_and_all_perms_are_ternary() {
             module: "local/risky-mod".into(),
             permission: "kernel/host/fs".into(),
             decision: ride_kernel::PermissionDecision::Deny,
+        }
+    );
+}
+
+#[test]
+fn open_module_detail_preserves_pending_focus_and_choice_across_async_refresh() {
+    let mut screen = CentralScreen::default();
+    connect_local(&mut screen);
+    screen.busy = Some("正在刷新…".into());
+    // Trigger deep-link BEFORE modules have loaded asynchronously.
+    screen.open_module_detail("local/late-mod", Some("kernel/host/exec"));
+    assert_eq!(screen.sub_view(), CentralSubView::Module);
+
+    let views = vec![ModuleView {
+        required_permissions: vec![
+            host_perm_grant("kernel/host/fs", "Host FS", None),
+            host_perm_grant(
+                "kernel/host/exec",
+                "Host Exec",
+                Some(ride_kernel::PermissionDecision::Deny),
+            ),
+        ],
+        ..base_module_view("local/late-mod", "1.0.0")
+    }];
+    // First async refresh arrives -> resolves pending focus to idx 1, choice 0 (Allow).
+    screen.set_modules(views.clone());
+    screen.finish_ok("已刷新");
+    assert_eq!(screen.sub_view(), CentralSubView::Module);
+    assert_eq!(
+        screen.module_focus,
+        ModuleDetailFocus::Permission { idx: 1, choice: 0 }
+    );
+    // Second async refresh must NOT clobber choice 0 back to Deny (2).
+    screen.set_modules(views);
+    assert_eq!(
+        screen.module_focus,
+        ModuleDetailFocus::Permission { idx: 1, choice: 0 }
+    );
+    assert_eq!(
+        screen.handle_key(key(KeyCode::Enter), true),
+        CentralAction::SetPermissionGrant {
+            module: "local/late-mod".into(),
+            permission: "kernel/host/exec".into(),
+            decision: ride_kernel::PermissionDecision::Allow,
         }
     );
 }

@@ -58,8 +58,7 @@ pub use permissions::{
     PermissionEnsureResponse, PermissionEnsureStatus, PermissionGrantView, PermissionGrants,
     PermissionGuideNotice, RuntimeApprovalDecision, VIRTUAL_CLIPBOARD_READ,
     VIRTUAL_CLIPBOARD_WRITE, VIRTUAL_HOST_EXEC, VIRTUAL_HOST_FS, builtin_kernel_definitions,
-    grants_allow, is_channel_allowed, lookup_grant, module_permission_settings_route,
-    resolve_channel_definition,
+    lookup_grant, module_permission_settings_route, resolve_channel_definition,
 };
 pub use zenoh_net::{
     CentralPresence, CentralPresenceWatcher, ProbeReply, ZenohRpc, local_locator,

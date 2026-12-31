@@ -650,10 +650,7 @@ impl CentralScreen {
             }
         } else {
             self.begin_busy(format!("正在启用 {}…", view.id));
-            CentralAction::Enable {
-                module: view.id,
-                approve: Vec::new(),
-            }
+            CentralAction::Enable(view.id)
         }
     }
 

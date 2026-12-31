@@ -114,7 +114,7 @@ describe('Single-module OCI package toggles and sandbox permissions', () => {
     fireEvent.contextMenu(screen.getByTestId('central-module-row-local/mod-a'));
     await user.click(await screen.findByTestId('module-context-toggle-local/mod-a'));
     await waitFor(() => {
-      expect(bridge.moduleSetEnabled).toHaveBeenCalledWith('local/mod-a', false, []);
+      expect(bridge.moduleSetEnabled).toHaveBeenCalledWith('local/mod-a', false);
     });
   });
 
@@ -184,7 +184,6 @@ describe('Single-module OCI package toggles and sandbox permissions', () => {
       expect(bridge.moduleSetEnabled).toHaveBeenCalledWith(
         'ghcr.io/sheason2019/ride-std-sources',
         true,
-        [],
       );
       expect(onRefreshModules).toHaveBeenCalledTimes(1);
     });
@@ -386,7 +385,7 @@ describe('Single-module OCI package toggles and sandbox permissions', () => {
     expect(disableItem).toHaveTextContent('Disable');
     await user.click(disableItem);
     await waitFor(() => {
-      expect(bridge.moduleSetEnabled).toHaveBeenCalledWith('ghcr.io/acme/blocked-mod', false, []);
+      expect(bridge.moduleSetEnabled).toHaveBeenCalledWith('ghcr.io/acme/blocked-mod', false);
     });
 
     // Enabling a disabled module that stays blocked by a dependency shows the backend warning instead of "is now off".
@@ -395,7 +394,7 @@ describe('Single-module OCI package toggles and sandbox permissions', () => {
     expect(enableItem).toHaveTextContent('Enable');
     await user.click(enableItem);
     await waitFor(() => {
-      expect(bridge.moduleSetEnabled).toHaveBeenCalledWith('ghcr.io/acme/disabled-mod', true, []);
+      expect(bridge.moduleSetEnabled).toHaveBeenCalledWith('ghcr.io/acme/disabled-mod', true);
     });
     expect(
       await screen.findByText('waiting for dependency `ghcr.io/acme/provider` (disabled)'),

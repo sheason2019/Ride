@@ -31,7 +31,10 @@ impl CentralScreen {
             {
                 match self.sub_view {
                     CentralSubView::Detail => self.sub_view = CentralSubView::List,
-                    CentralSubView::Module => self.sub_view = CentralSubView::Detail,
+                    CentralSubView::Module => {
+                        self.sub_view = CentralSubView::Detail;
+                        self.pending_focus_permission = None;
+                    }
                     CentralSubView::List => {}
                 }
                 self.busy = None;

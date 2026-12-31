@@ -62,13 +62,10 @@ export function classifyChange(relPath, moduleTarget = "ride-std") {
   }
 
   const metaMatch = rel.match(
-    /^crates\/(?:ride-std|ride-std-ext)\/(?:(ride-std(?:-[a-z0-9]+)+)\/)?module\.json$/,
+    /^crates\/(?:ride-std|ride-std-ext)\/(ride-std(?:-[a-z0-9]+)+)\/module\.json$/,
   );
-  if (metaMatch) {
-    const modName = metaMatch[1] ?? (rel.startsWith("crates/ride-std-ext/") ? "ride-std-ext" : "ride-std");
-    if (active.has(modName)) {
-      return { modules: [modName], uiTargets: [], metaOnly: true, wasmCrates: [] };
-    }
+  if (metaMatch && active.has(metaMatch[1])) {
+    return { modules: [metaMatch[1]], uiTargets: [], metaOnly: true, wasmCrates: [] };
   }
 
   if (rel.startsWith("crates/ride-std-ext/ride-js-runtime/") && active.has("ride-std-ext-foundry")) {

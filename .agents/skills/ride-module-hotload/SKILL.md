@@ -76,7 +76,7 @@ $env:CARGO_TARGET_DIR = "C:\path\to\ride\target"
 node scripts/dev-ride-std.mjs --url http://127.0.0.1:17433 --home "$env:USERPROFILE\.ride" --yes
 ```
 
-`dev-ride-std.mjs` classifies changed paths: edits inside `crates/ride-std/ui/src/<entry>/` rebuild only that entry (`chat` or `counter`); shared UI packages or `i18n` edits rebuild both; `package-ride-std.mjs --no-oci-tar` updates `ride-std.oci` without re-archiving `.oci.tar.gz`.
+`dev-ride-std.mjs` classifies changed paths: edits inside `crates/ride-std/ui/src/<entry>/` rebuild only that entry (`chat` or `novel`); shared UI packages or `i18n` edits rebuild both; `package-ride-std.mjs --no-oci-tar` updates each module's `dist/<module>.oci` without re-archiving `.oci.tar.gz`.
 
 ## 3. Central Targeting, CLI Flags & Permissions
 

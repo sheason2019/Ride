@@ -17,12 +17,7 @@ import {
   ModuleExpandedDetails,
   getModuleStatus,
 } from '../../components/ModuleManagement';
-import {
-  moduleDefinedPermissions,
-  moduleRequiredPermissions,
-  isModuleUserDisabled,
-  type ModuleManagerState,
-} from '../../state/useModuleManager';
+import { isModuleUserDisabled, type ModuleManagerState } from '../../state/useModuleManager';
 
 export function ModuleDetailView({
   module,
@@ -158,8 +153,8 @@ export function ModuleDetailView({
           <ModuleExpandedDetails
             moduleId={module.id}
             allModules={allModules}
-            requiredPermissions={moduleRequiredPermissions(module)}
-            definedPermissions={moduleDefinedPermissions(module)}
+            requiredPermissions={module.required_permissions ?? []}
+            definedPermissions={module.defined_permissions ?? []}
             busy={isBusy}
             highlightPermission={highlightPermission}
             onInspectModule={onSelectModule}

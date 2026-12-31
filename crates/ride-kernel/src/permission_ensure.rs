@@ -1,8 +1,10 @@
 //! Self-service permission evaluation and `ensure` flow for `kernel/permissions/ensure`
 //! and host-initiated `PermissionOp::Ensure`.
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use crate::asyncapi::CompiledAsyncApi;
 use crate::foundation::KernelError;
 use crate::identity::{channel_pattern_matches, parse_channel_pattern};
 use crate::module::{ModuleDirs, ModuleState, bus_loader};
@@ -12,7 +14,7 @@ use crate::permission_broker::{
 };
 use crate::permissions::{
     DefaultPermission, EnsureMode, PERMISSIONS_CHANNEL, PermissionDecision,
-    PermissionEnsureRequest, PermissionEnsureResponse, PermissionEnsureStatus,
+    PermissionEnsureRequest, PermissionEnsureResponse, PermissionEnsureStatus, PermissionGrants,
     PermissionGuideNotice, RuntimeApprovalDecision, lookup_grant, module_permission_settings_route,
     resolve_channel_definition,
 };
@@ -93,6 +95,158 @@ async fn prompt_via_central_or_local(
     }
 }
 
+pub(crate) fn apply_ensure_response_locally(
+    bus: &Bus,
+    caller: &str,
+    resp: &PermissionEnsureResponse,
+) {
+    let key = ModuleKey::new(caller);
+    match resp.decision {
+        Some(PermissionDecision::Allow) => {
+            bus.update_module_grant(&key, &resp.permission, PermissionDecision::Allow);
+            return;
+        }
+        Some(PermissionDecision::Deny) => {
+            bus.update_module_grant(&key, &resp.permission, PermissionDecision::Deny);
+            return;
+        }
+        Some(PermissionDecision::Ask) => {
+            bus.update_module_grant(&key, &resp.permission, PermissionDecision::Ask);
+            if resp.granted {
+                bus.grant_once_permit(caller, &resp.permission);
+            }
+            return;
+        }
+        None => {}
+    }
+    if resp.granted
+        && resp.default_permission != DefaultPermission::Allow
+        && !bus
+            .find_channel_authority(&resp.permission)
+            .is_some_and(|a| a.allow_list.iter().any(|id| id == caller))
+        && !bus.authorize_virtual_persisted(&key, &resp.permission)
+    {
+        bus.grant_once_permit(caller, &resp.permission);
+    }
+}
+
+async fn ensure_via_central(
+    bus: &Bus,
+    caller: &str,
+    req: PermissionEnsureRequest,
+) -> Result<PermissionEnsureResponse, KernelError> {
+    let payload = serde_json::to_vec(&PermissionOp::Ensure {
+        package_id: caller.to_string(),
+        request: req,
+    })
+    .map_err(|err| KernelError::internal(err.to_string()))?;
+    let raw = Box::pin(
+        bus.request_typed(
+            ModuleKey::host("peer"),
+            None,
+            PERMISSIONS_CHANNEL,
+            payload,
+            RequestOptions {
+                node: RequestNode::Central,
+                allow_draining: false,
+                target: None,
+                timeout_ms: Some(
+                    u64::try_from(
+                        DEFAULT_PROMPT_TIMEOUT
+                            .saturating_add(Duration::from_secs(10))
+                            .as_millis(),
+                    )
+                    .unwrap_or(130_000),
+                ),
+                trace_id: None,
+            },
+            false,
+        ),
+    )
+    .await?;
+    let resp: PermissionEnsureResponse =
+        serde_json::from_slice(&raw).map_err(|err| KernelError::internal(err.to_string()))?;
+    apply_ensure_response_locally(bus, caller, &resp);
+    Ok(resp)
+}
+
+type ModuleContractSnapshot = (Option<Arc<CompiledAsyncApi>>, PermissionGrants);
+
+fn load_module_contract_snapshot(
+    bus: &Bus,
+    caller: &str,
+    caller_key: &ModuleKey,
+) -> Result<Option<ModuleContractSnapshot>, KernelError> {
+    if let Some(snap) = bus.module_contract_snapshot(caller_key) {
+        return Ok(Some(snap));
+    }
+    let Some(loader) = bus_loader(bus) else {
+        return Ok(None);
+    };
+    let dirs = ModuleDirs::new(&loader.context().paths, caller);
+    let state_path = dirs.state();
+    if !state_path.is_file() {
+        return Ok(None);
+    }
+    let Some(state) = ModuleState::load(&state_path).map_err(KernelError::internal)? else {
+        return Ok(None);
+    };
+    let manifest = loader
+        .installed_manifest(&dirs)
+        .map_err(KernelError::internal)?;
+    Ok(Some((
+        manifest.compiled_asyncapi(),
+        state.permission_grants,
+    )))
+}
+
+async fn prompt_for_ensure(
+    bus: &Bus,
+    caller_key: &ModuleKey,
+    prompt_req: PermissionPrompt,
+    decision: Option<PermissionDecision>,
+    default_permission: DefaultPermission,
+    settings_route: String,
+) -> Result<PermissionEnsureResponse, KernelError> {
+    let caller = prompt_req.caller.clone();
+    let perm = prompt_req.permission.clone();
+    let (granted, status, final_decision) = match prompt_via_central_or_local(bus, prompt_req).await
+    {
+        Ok(RuntimeApprovalDecision::AllowOnce) => {
+            bus.grant_once_permit(&caller, &perm);
+            (true, PermissionEnsureStatus::Granted, decision)
+        }
+        Ok(RuntimeApprovalDecision::AllowAlways) => {
+            bus.update_module_grant(caller_key, &perm, PermissionDecision::Allow);
+            (
+                true,
+                PermissionEnsureStatus::Granted,
+                Some(PermissionDecision::Allow),
+            )
+        }
+        Ok(RuntimeApprovalDecision::DenyOnce) | Err(KernelError::Forbidden(_)) => {
+            (false, PermissionEnsureStatus::Denied, decision)
+        }
+        Ok(RuntimeApprovalDecision::DenyAlways) => {
+            bus.update_module_grant(caller_key, &perm, PermissionDecision::Deny);
+            (
+                false,
+                PermissionEnsureStatus::NeedsSettings,
+                Some(PermissionDecision::Deny),
+            )
+        }
+        Err(err) => return Err(err),
+    };
+    Ok(PermissionEnsureResponse {
+        granted,
+        status,
+        permission: perm,
+        decision: final_decision,
+        default_permission,
+        settings_route,
+    })
+}
+
 pub(crate) async fn evaluate_and_ensure(
     bus: &Bus,
     caller: &str,
@@ -113,14 +267,19 @@ pub(crate) async fn evaluate_and_ensure(
         });
     }
 
-    let snapshot = bus.module_contract_snapshot(&caller_key).or_else(|| {
-        let loader = bus_loader(bus)?;
-        let dirs = ModuleDirs::new(&loader.context().paths, caller);
-        let state = ModuleState::load(&dirs.state()).ok().flatten()?;
-        let manifest = loader.installed_manifest(&dirs).ok()?;
-        Some((manifest.compiled_asyncapi(), state.permission_grants))
-    });
-    let Some((spec_opt, grants)) = snapshot else {
+    if bus.role() == NodeRole::Peer && bus.peer_link().is_some_and(|l| l.is_linked()) {
+        return ensure_via_central(
+            bus,
+            caller,
+            PermissionEnsureRequest {
+                permission: perm,
+                ..req
+            },
+        )
+        .await;
+    }
+
+    let Some((spec_opt, grants)) = load_module_contract_snapshot(bus, caller, &caller_key)? else {
         return Err(KernelError::NotFound(format!(
             "module `{caller}` is not installed or active"
         )));
@@ -210,48 +369,20 @@ pub(crate) async fn evaluate_and_ensure(
     let prompt_req = PermissionPrompt {
         caller: caller.to_string(),
         permission: perm.clone(),
-        channel: Some(perm.clone()),
-        detail: req.detail.clone(),
+        channel: Some(perm),
+        detail: req.detail,
         call_chain: vec![caller.to_string()],
         timeout_ms: None,
     };
-    match prompt_via_central_or_local(bus, prompt_req).await {
-        Ok(RuntimeApprovalDecision::AllowOnce) => {
-            bus.grant_once_permit(caller, &perm);
-            Ok(PermissionEnsureResponse {
-                granted: true,
-                status: PermissionEnsureStatus::Granted,
-                permission: perm,
-                decision,
-                default_permission,
-                settings_route,
-            })
-        }
-        Ok(RuntimeApprovalDecision::AllowAlways) => Ok(PermissionEnsureResponse {
-            granted: true,
-            status: PermissionEnsureStatus::Granted,
-            permission: perm,
-            decision: Some(PermissionDecision::Allow),
-            default_permission,
-            settings_route,
-        }),
-        Ok(RuntimeApprovalDecision::DenyOnce) | Err(_) => Ok(PermissionEnsureResponse {
-            granted: false,
-            status: PermissionEnsureStatus::Denied,
-            permission: perm,
-            decision,
-            default_permission,
-            settings_route,
-        }),
-        Ok(RuntimeApprovalDecision::DenyAlways) => Ok(PermissionEnsureResponse {
-            granted: false,
-            status: PermissionEnsureStatus::NeedsSettings,
-            permission: perm,
-            decision: Some(PermissionDecision::Deny),
-            default_permission,
-            settings_route,
-        }),
-    }
+    prompt_for_ensure(
+        bus,
+        &caller_key,
+        prompt_req,
+        decision,
+        default_permission,
+        settings_route,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -444,5 +575,212 @@ mod tests {
         .unwrap();
         assert!(!resp.granted);
         assert_eq!(resp.status, PermissionEnsureStatus::Undeclared);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn peer_collect_all_definitions_reads_live_bus_and_apply_syncs_grants_and_once_permit() {
+        let peer_orch = Orchestrator::for_role(NodeRole::Peer);
+        let peer_bus = peer_orch.bus();
+        let tmp = tempfile::tempdir().unwrap();
+        let loader = std::sync::Arc::new(crate::module::ModuleLoader::new(
+            crate::module::LoaderContext::new(
+                crate::wasm::WasmRuntime::new().unwrap(),
+                crate::host::RidePaths::new(tmp.path()),
+                NodeRole::Peer,
+            ),
+        ));
+        crate::module::mount_module_loader(&peer_orch, loader);
+
+        let prov_spec: crate::wasm::AsyncApiSpec = serde_json::from_value(serde_json::json!({
+            "asyncapi": "3.0.0",
+            "info": { "title": "prov", "version": "0.1.0" },
+            "channels": {
+                "svc": {
+                    "address": "prov/svc/op",
+                    "x-default-permissions": "approve",
+                    "x-allow-list": ["local/caller-mod"]
+                }
+            },
+            "operations": {
+                "serve": {
+                    "action": "receive",
+                    "channel": { "$ref": "#/channels/svc" },
+                    "x-mode": "request"
+                }
+            }
+        }))
+        .unwrap();
+        let prov_manifest = crate::wasm::ModuleManifest::new("local/prov-mod")
+            .with_asyncapi(prov_spec)
+            .unwrap();
+        crate::wasm::tests::mount_stub_manifest(
+            &peer_orch,
+            prov_manifest,
+            PermissionGrants::default(),
+        );
+        let defs = collect_all_definitions(&peer_bus);
+        assert!(
+            defs.iter().any(|d| d.id == "prov/svc/op"),
+            "Peer collect_all_definitions must include mounted synced modules even when local modules dir is empty"
+        );
+
+        let caller_manifest = caller_manifest("local/caller-mod", &[VIRTUAL_CLIPBOARD_READ]);
+        crate::wasm::tests::mount_stub_manifest(
+            &peer_orch,
+            caller_manifest,
+            PermissionGrants::default(),
+        );
+
+        // AllowOnce response mints local once permit immediately.
+        apply_ensure_response_locally(
+            &peer_bus,
+            "local/caller-mod",
+            &PermissionEnsureResponse {
+                granted: true,
+                status: PermissionEnsureStatus::Granted,
+                permission: VIRTUAL_CLIPBOARD_READ.into(),
+                decision: None,
+                default_permission: DefaultPermission::Approve,
+                settings_route: String::new(),
+            },
+        );
+        assert!(
+            peer_bus.authorize_virtual_sync(
+                &ModuleKey::new("local/caller-mod"),
+                VIRTUAL_CLIPBOARD_READ,
+            )
+        );
+        assert!(
+            !peer_bus.authorize_virtual_sync(
+                &ModuleKey::new("local/caller-mod"),
+                VIRTUAL_CLIPBOARD_READ,
+            )
+        );
+
+        // AllowAlways response updates live peer bus grant immediately (no sync wait).
+        apply_ensure_response_locally(
+            &peer_bus,
+            "local/caller-mod",
+            &PermissionEnsureResponse {
+                granted: true,
+                status: PermissionEnsureStatus::Granted,
+                permission: VIRTUAL_CLIPBOARD_READ.into(),
+                decision: Some(PermissionDecision::Allow),
+                default_permission: DefaultPermission::Approve,
+                settings_route: String::new(),
+            },
+        );
+        assert!(peer_bus.authorize_virtual_persisted(
+            &ModuleKey::new("local/caller-mod"),
+            VIRTUAL_CLIPBOARD_READ,
+        ));
+
+        // Explicit Ask override on a default-allow channel syncs Ask (overwriting stale Allow)
+        // and still mints a single-use AllowOnce permit when granted.
+        apply_ensure_response_locally(
+            &peer_bus,
+            "local/caller-mod",
+            &PermissionEnsureResponse {
+                granted: true,
+                status: PermissionEnsureStatus::Granted,
+                permission: VIRTUAL_CLIPBOARD_READ.into(),
+                decision: Some(PermissionDecision::Ask),
+                default_permission: DefaultPermission::Allow,
+                settings_route: String::new(),
+            },
+        );
+        let (_, grants) = peer_bus
+            .module_contract_snapshot(&ModuleKey::new("local/caller-mod"))
+            .unwrap();
+        assert_eq!(
+            lookup_grant(&grants, VIRTUAL_CLIPBOARD_READ),
+            Some(PermissionDecision::Ask)
+        );
+        assert!(!peer_bus.authorize_virtual_persisted(
+            &ModuleKey::new("local/caller-mod"),
+            VIRTUAL_CLIPBOARD_READ,
+        ));
+        assert!(
+            peer_bus.authorize_virtual_sync(
+                &ModuleKey::new("local/caller-mod"),
+                VIRTUAL_CLIPBOARD_READ,
+            )
+        );
+        assert!(
+            !peer_bus.authorize_virtual_sync(
+                &ModuleKey::new("local/caller-mod"),
+                VIRTUAL_CLIPBOARD_READ,
+            )
+        );
+
+        // Explicit Ask override on an allow-listed channel (`prov/svc/op`) also syncs Ask
+        // and mints a single-use permit.
+        apply_ensure_response_locally(
+            &peer_bus,
+            "local/caller-mod",
+            &PermissionEnsureResponse {
+                granted: true,
+                status: PermissionEnsureStatus::Granted,
+                permission: "prov/svc/op".into(),
+                decision: Some(PermissionDecision::Ask),
+                default_permission: DefaultPermission::Approve,
+                settings_route: String::new(),
+            },
+        );
+        let (_, grants) = peer_bus
+            .module_contract_snapshot(&ModuleKey::new("local/caller-mod"))
+            .unwrap();
+        assert_eq!(
+            lookup_grant(&grants, "prov/svc/op"),
+            Some(PermissionDecision::Ask)
+        );
+        assert!(peer_bus.take_once_permit("local/caller-mod", "prov/svc/op"));
+        assert!(!peer_bus.take_once_permit("local/caller-mod", "prov/svc/op"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ensure_propagates_internal_persistence_failure_instead_of_denied() {
+        let tmp = tempfile::tempdir().unwrap();
+        let loader = std::sync::Arc::new(crate::module::ModuleLoader::new(
+            crate::module::LoaderContext::new(
+                crate::wasm::WasmRuntime::new().unwrap(),
+                crate::host::RidePaths::new(tmp.path()),
+                NodeRole::Central,
+            ),
+        ));
+        let orch = Orchestrator::default();
+        crate::module::mount_module_loader(&orch, loader);
+        mount_permission_control(&orch);
+        let bus = orch.bus();
+        let manifest = caller_manifest("local/uninstalled-ghost", &[VIRTUAL_HOST_FS]);
+        crate::wasm::tests::mount_stub_manifest(&orch, manifest, PermissionGrants::default());
+
+        let broker = bus.approval_broker();
+        let resolver = tokio::spawn(async move {
+            loop {
+                if let Some(first) = broker.list_pending().into_iter().next() {
+                    broker.resolve(&first.request_id, RuntimeApprovalDecision::AllowAlways);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+        let err = evaluate_and_ensure(
+            &bus,
+            "local/uninstalled-ghost",
+            PermissionEnsureRequest {
+                permission: VIRTUAL_HOST_FS.into(),
+                mode: EnsureMode::Ensure,
+                detail: None,
+                guide: false,
+            },
+        )
+        .await
+        .expect_err("AllowAlways persistence failure must propagate as Err");
+        resolver.await.unwrap();
+        assert!(
+            matches!(err, KernelError::Internal(_)),
+            "expected Internal error, got {err:?}"
+        );
     }
 }

@@ -185,9 +185,9 @@ impl TuiAppHost {
                 self.jobs
                     .push(Box::pin(install_module_job(peer, spec.trim().to_string())));
             }
-            CentralAction::Enable { module, approve } => {
+            CentralAction::Enable(module) => {
                 self.jobs.push(Box::pin(async move {
-                    let res = peer.modules_set_enabled(&module, true, &approve).await;
+                    let res = peer.modules_set_enabled(&module, true, &[]).await;
                     CentralJobResult::ModuleReport(res.map_err(|e| e.to_string()))
                 }));
             }
@@ -331,6 +331,9 @@ impl TuiAppHost {
         self.modules_rx = new_peer.modules();
         self.routes_rx = new_registry.watch();
         self.module_views_rx = new_peer.module_channel().expect("peer").watch();
+        if let Some(list) = self.module_views_rx.borrow().clone() {
+            self.central_screen.set_modules(list);
+        }
         let perm_ch = new_peer.permission_channel().expect("peer");
         self.pending_permissions_rx = perm_ch.watch_pending();
         self.pending_permissions = self.pending_permissions_rx.borrow().clone();

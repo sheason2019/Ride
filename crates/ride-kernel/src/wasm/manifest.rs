@@ -433,7 +433,6 @@ pub struct ModuleContext {
     pub sandbox_dir: std::path::PathBuf,
     pub assets_dir: Option<std::path::PathBuf>,
     pub grants: PermissionGrants,
-    pub asyncapi: Option<std::sync::Arc<CompiledAsyncApi>>,
     pub paths: crate::host::RidePaths,
 }
 
@@ -449,7 +448,6 @@ impl ModuleContext {
             sandbox_dir: sandbox_dir.into(),
             assets_dir: None,
             grants,
-            asyncapi: None,
             paths: crate::host::RidePaths::default(),
         }
     }
@@ -461,11 +459,6 @@ impl ModuleContext {
 
     pub fn with_assets_dir(mut self, assets_dir: impl Into<std::path::PathBuf>) -> Self {
         self.assets_dir = Some(assets_dir.into());
-        self
-    }
-
-    pub fn with_asyncapi(mut self, compiled: Option<std::sync::Arc<CompiledAsyncApi>>) -> Self {
-        self.asyncapi = compiled;
         self
     }
 

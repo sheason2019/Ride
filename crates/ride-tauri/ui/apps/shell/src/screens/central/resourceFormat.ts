@@ -85,11 +85,7 @@ export function moduleLayerColor(index: number): ModuleColorToken {
   return MODULE_LAYER_PALETTE[index % MODULE_LAYER_PALETTE.length];
 }
 
-export function shortModuleName(id: string): string {
-  const clean = id.trim();
-  const slash = clean.lastIndexOf('/');
-  return slash >= 0 && slash + 1 < clean.length ? clean.slice(slash + 1) : clean;
-}
+export { shortModuleName } from '../../state/useModuleManager';
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';

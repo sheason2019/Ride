@@ -40,6 +40,72 @@ const CONFIG_CHANGED_CHANNEL: &str = crate::contract::channels::KERNEL_CONFIG_CH
 const CHAT_EXT_DECORATE_ROW: &str = crate::contract::channels::PEER_EXT_DECORATE_ROW;
 const CHAT_EXT_CHANGED: &str = crate::contract::channels::PEER_EXT_CHANGED;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+static INITIAL_CONFIG_LOADED: AtomicBool = AtomicBool::new(false);
+const HOST_EXEC_PERMISSION: &str = "kernel/host/exec";
+
+#[derive(Deserialize)]
+struct EnsureReply {
+    granted: bool,
+}
+
+fn parse_ensure_reply(raw: &[u8]) -> Result<bool, String> {
+    let reply: EnsureReply = serde_json::from_slice(raw).map_err(|err| err.to_string())?;
+    Ok(reply.granted)
+}
+
+pub(crate) async fn query_permission(
+    permission: &str,
+    mode: &str,
+    guide: bool,
+) -> Result<bool, String> {
+    let payload = serde_json::to_vec(&json!({
+        "permission": permission,
+        "mode": mode,
+        "guide": guide,
+    }))
+    .map_err(|err| err.to_string())?;
+    let timeout_ms = if mode == "ensure" { 130_000 } else { 3_000 };
+    let raw = bus::request(
+        "kernel/permissions/ensure".to_string(),
+        payload,
+        bus::RequestOptions {
+            node: bus::RequestNode::Local,
+            allow_draining: false,
+            target: None,
+            timeout_ms: Some(timeout_ms),
+            trace_id: None,
+        },
+    )
+    .await
+    .map_err(|err| {
+        eprintln!("mcp: permission {mode} `{permission}` failed: {err}");
+        err
+    })?;
+    parse_ensure_reply(&raw).map_err(|err| {
+        eprintln!("mcp: permission {mode} `{permission}` invalid reply: {err}");
+        err
+    })
+}
+
+async fn ensure_initial_config_loaded() {
+    if INITIAL_CONFIG_LOADED.load(Ordering::Acquire) {
+        return;
+    }
+    if query_permission(crate::contract::channels::KERNEL_CONFIG_MCP, "check", false)
+        .await
+        .unwrap_or(false)
+    {
+        match config::load().await {
+            Ok(servers) => {
+                INITIAL_CONFIG_LOADED.store(true, Ordering::Release);
+                supervisor::reconcile(servers);
+            }
+            Err(err) => eprintln!("mcp: init config load failed: {err}"),
+        }
+    }
+}
+
 impl exports::ride::kernel::module_guest::Guest for McpComponent {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
         if ctx.node_info().role == NodeRole::Peer {
@@ -120,35 +186,7 @@ impl exports::ride::kernel::module_guest::Guest for McpComponent {
         ctx.ready();
         // Load persisted MCP servers asynchronously after `ctx.ready()` ONLY when
         // `kernel/config/mcp` is already granted, avoiding unsolicited startup prompts.
-        spawn_local(async move {
-            let check_payload = serde_json::to_vec(&json!({
-                "permission": crate::contract::channels::KERNEL_CONFIG_MCP,
-                "mode": "check",
-            }))
-            .unwrap_or_default();
-            let granted = bus::request(
-                "kernel/permissions/ensure".to_string(),
-                check_payload,
-                bus::RequestOptions {
-                    node: bus::RequestNode::Local,
-                    allow_draining: false,
-                    target: None,
-                    timeout_ms: Some(3_000),
-                    trace_id: None,
-                },
-            )
-            .await
-            .ok()
-            .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
-            .and_then(|v| v.get("granted").and_then(Value::as_bool))
-            .unwrap_or(false);
-            if granted {
-                match config::load().await {
-                    Ok(servers) => supervisor::reconcile(servers),
-                    Err(err) => eprintln!("mcp: init config load failed: {err}"),
-                }
-            }
-        });
+        spawn_local(ensure_initial_config_loaded());
         ctx.wait_teardown().await;
         supervisor::set_inbound_handler(None);
         supervisor::stop_all();
@@ -336,6 +374,7 @@ async fn handle_config_changed(payload: &[u8]) -> Result<(), String> {
         return Ok(());
     }
     let servers = config::load().await?;
+    INITIAL_CONFIG_LOADED.store(true, Ordering::Release);
     supervisor::reconcile(servers);
     Ok(())
 }
@@ -484,6 +523,13 @@ async fn apply(caller_agent_id: &str, input: McpInput) -> Result<String, String>
     }
     if !matches!(input.action, McpAction::List) {
         config::save(&servers).await?;
+        if matches!(input.action, McpAction::Set)
+            && servers
+                .values()
+                .any(|s| s.enabled && matches!(s.transport, McpTransport::Stdio { .. }))
+        {
+            let _ = query_permission(HOST_EXEC_PERMISSION, "ensure", true).await;
+        }
         supervisor::reconcile(servers.clone());
     }
     let entries = supervisor::server_statuses(&servers);
@@ -554,5 +600,13 @@ mod tests {
                 .is_empty()
         );
         assert!(decorate_row_payload(&make_record(None)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn parse_ensure_reply_validates_typed_shape() {
+        assert!(parse_ensure_reply(br#"{"granted":true}"#).unwrap());
+        assert!(!parse_ensure_reply(br#"{"granted":false}"#).unwrap());
+        assert!(parse_ensure_reply(br#"{"granted":"yes"}"#).is_err());
+        assert!(parse_ensure_reply(br#"{}"#).is_err());
     }
 }

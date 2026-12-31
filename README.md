@@ -82,7 +82,7 @@ Ride ships as a lightweight host without a bundled AI engine—just install the 
 
 1. Launch **Ride** and choose **This device** (or add a remote Central URL).
 2. Open **Modules → Store** and subscribe to the official catalog: `ghcr.io/sheason2019/ride-candidates` (append `:nightly` when using pre-release builds).
-3. Install **Ride Standard Suite** (`ride-std`) and any optional extensions you want, confirm any permission prompts, and click **Enter server**.
+3. Install **Ride Chat** (`ride-std-chat`, which automatically resolves its core dependencies) and any optional extensions you want, confirm any permission prompts, and click **Enter server**.
 
 **In Terminal (CLI / Remote Server)**
 
@@ -90,13 +90,13 @@ Ride ships as a lightweight host without a bundled AI engine—just install the 
 # 1. Start your workspace server (default 0.0.0.0:17433; customize with --bind / --port)
 ride central
 
-# 2. In a new terminal, install the official starter suite
-#    (on pre-release builds, append :nightly to ride-std, ride-candidates, and ride-std-ext)
-ride module install ghcr.io/sheason2019/ride-std
+# 2. In a new terminal, install the official starter module (auto-resolves core deps)
+#    (on pre-release builds, append :nightly to ride-std-chat and ride-candidates)
+ride module install ghcr.io/sheason2019/ride-std-chat
 
-# 3. Optional: subscribe to the official store catalog and add extensions
+# 3. Optional: subscribe to the official store catalog and install extensions individually
 ride module candidate subscribe ghcr.io/sheason2019/ride-candidates
-ride module install ghcr.io/sheason2019/ride-std-ext
+ride module install ghcr.io/sheason2019/ride-std-ext-dispatch
 
 # 4. Launch the terminal interface
 ride
@@ -114,7 +114,7 @@ Subscribe to **`ghcr.io/sheason2019/ride-candidates`** in the Module Store to br
 
 | Extension | What It Adds |
 | --- | --- |
-| **Ride Standard Suite** | Core chat experience, persistent multi-agent conversations, image attachments, model switching, and Web + TUI interfaces (`ride-std`). **Zero system permissions required.** |
+| **Ride Core Modules** | Core chat experience, persistent multi-agent conversations, image attachments, model switching, and Web + TUI interfaces (`ride-std-chat`, `ride-std-peer`, `ride-std-agent`, `ride-std-provider`). **Zero system permissions required.** |
 | **Local Tools** | Lets your Agent read, search, and edit files or run shell commands across your connected desktop and server machines (`ride-std-ext-dispatch`). |
 | **Subagents** | Multi-agent teamwork—delegate parallel subtasks to subagents and review their progress and audit reports (`ride-std-ext-subagents`). |
 | **MCP Bridge** | Connect external Model Context Protocol servers (`stdio` or Streamable HTTP) and bidirectional message inboxes (`ride-std-ext-mcp`). |

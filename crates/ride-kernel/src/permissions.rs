@@ -45,11 +45,6 @@ pub enum RuntimeApprovalDecision {
 /// Per-module persisted user grant overrides keyed by channel address/pattern.
 pub type PermissionGrants = BTreeMap<String, PermissionDecision>;
 
-/// Returns whether persisted `grants` explicitly allow `channel`.
-pub fn grants_allow(grants: &PermissionGrants, channel: &str) -> bool {
-    lookup_grant(grants, channel) == Some(PermissionDecision::Allow)
-}
-
 /// Looks up the most specific persisted grant matching `channel`.
 pub fn lookup_grant(grants: &PermissionGrants, channel: &str) -> Option<PermissionDecision> {
     if let Some(exact) = grants.get(channel) {
@@ -258,22 +253,6 @@ pub fn resolve_channel_definition(
     best.cloned()
 }
 
-/// Evaluates whether `caller` is allowed by policy `(user_decision, allow_list, default)`.
-pub fn is_channel_allowed(
-    caller: &str,
-    def: &PermissionDefinitionView,
-    grants: &PermissionGrants,
-    channel: &str,
-) -> bool {
-    if let Some(decision) = lookup_grant(grants, channel) {
-        return decision == PermissionDecision::Allow;
-    }
-    if def.allow_list.iter().any(|allowed| allowed == caller) {
-        return true;
-    }
-    def.default_permission == DefaultPermission::Allow
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,51 +274,5 @@ mod tests {
             Some(PermissionDecision::Deny)
         );
         assert_eq!(lookup_grant(&grants, "peer/session/read"), None);
-    }
-
-    #[test]
-    fn channel_policy_respects_user_override_then_allow_list_then_default() {
-        let def = PermissionDefinitionView {
-            id: "peer/session/control".to_string(),
-            provider: "ghcr.io/sheason2019/ride-std-peer".to_string(),
-            description: String::new(),
-            default_permission: DefaultPermission::Approve,
-            allow_list: vec!["ghcr.io/sheason2019/ride-std-chat".to_string()],
-            mode: OperationMode::Request,
-        };
-        let empty = PermissionGrants::new();
-        assert!(is_channel_allowed(
-            "ghcr.io/sheason2019/ride-std-chat",
-            &def,
-            &empty,
-            "peer/session/control"
-        ));
-        assert!(!is_channel_allowed(
-            "ghcr.io/alice/custom",
-            &def,
-            &empty,
-            "peer/session/control"
-        ));
-
-        let mut deny_chat = PermissionGrants::new();
-        deny_chat.insert("peer/session/control".to_string(), PermissionDecision::Deny);
-        assert!(!is_channel_allowed(
-            "ghcr.io/sheason2019/ride-std-chat",
-            &def,
-            &deny_chat,
-            "peer/session/control"
-        ));
-
-        let mut allow_alice = PermissionGrants::new();
-        allow_alice.insert(
-            "peer/session/control".to_string(),
-            PermissionDecision::Allow,
-        );
-        assert!(is_channel_allowed(
-            "ghcr.io/alice/custom",
-            &def,
-            &allow_alice,
-            "peer/session/control"
-        ));
     }
 }

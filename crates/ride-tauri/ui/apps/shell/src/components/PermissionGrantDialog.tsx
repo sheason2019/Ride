@@ -60,6 +60,23 @@ export function PermissionProviderBadge({
   onInspect?: (moduleId: string, permission?: string) => void;
 }) {
   const { t } = useTranslation();
+  const renderLabel = () => {
+    if (providerLink.isSystem) {
+      return t('modulePermissionProviderSystem');
+    }
+    const text = formatCjkSpacing(
+      t('modulePermissionFromProvider', { name: providerLink.shortName }),
+    );
+    const idx = text.indexOf(providerLink.shortName);
+    if (idx < 0) return text;
+    return (
+      <>
+        {text.slice(0, idx)}
+        <span className="font-mono">{providerLink.shortName}</span>
+        {text.slice(idx + providerLink.shortName.length)}
+      </>
+    );
+  };
   if (providerLink.interactive && onInspect) {
     return (
       <button
@@ -70,20 +87,12 @@ export function PermissionProviderBadge({
         onClick={() => onInspect(providerLink.fullId, providerLink.targetPermission)}
         className={className}
       >
-        <span>
-          {formatCjkSpacing(t('modulePermissionFromProvider', { name: providerLink.shortName }))}
-        </span>
+        <span>{renderLabel()}</span>
         <ArrowUpRight size={11} aria-hidden="true" className="shrink-0 opacity-70" />
       </button>
     );
   }
-  return (
-    <span title={providerLink.fullId}>
-      {providerLink.isSystem
-        ? t('modulePermissionProviderSystem')
-        : formatCjkSpacing(t('modulePermissionFromProvider', { name: providerLink.shortName }))}
-    </span>
-  );
+  return <span title={providerLink.fullId}>{renderLabel()}</span>;
 }
 
 export function PermissionGrantDialog({

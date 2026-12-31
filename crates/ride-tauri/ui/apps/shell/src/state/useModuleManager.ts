@@ -1,29 +1,17 @@
 import type { TFunction } from 'i18next';
 import { useEffect, useState } from 'react';
 import { useToast } from '@ride/ui';
-import type {
-  ModuleView,
-  PermissionDecision,
-  PermissionDefinitionView,
-  PermissionGrantView,
-} from './hostTypes';
+import type { ModuleView, PermissionDecision } from './hostTypes';
 import { asHostFailure, type HostBridge } from './hostBridge';
 
 export function isModuleUserDisabled(module: ModuleView): boolean {
   return module.disabled ?? !module.enabled;
 }
 
-export function moduleRequiredPermissions(module: ModuleView): PermissionGrantView[] {
-  return module.required_permissions ?? [];
-}
-
-export function moduleDefinedPermissions(module: ModuleView): PermissionDefinitionView[] {
-  return module.defined_permissions ?? [];
-}
-
 export function shortModuleName(id: string): string {
-  const parts = id.split('/').filter(Boolean);
-  return parts[parts.length - 1] ?? id;
+  const clean = id.trim();
+  const slash = clean.lastIndexOf('/');
+  return slash >= 0 && slash + 1 < clean.length ? clean.slice(slash + 1) : clean;
 }
 
 function errorMessage(err: unknown): string {
@@ -71,29 +59,6 @@ export function describeModulePermission(
       }
       return perm;
   }
-}
-
-export function looksLikeOciSpec(raw: string): boolean {
-  const s = raw.trim();
-  if (!s) return false;
-  if (s.startsWith('oci://')) return true;
-  if (
-    s.includes('://') ||
-    s.startsWith('.') ||
-    s.startsWith('/') ||
-    s.startsWith('~') ||
-    s.includes('\\')
-  ) {
-    return false;
-  }
-  if (s.startsWith('github:') || s.startsWith('github.com/')) {
-    const rest = s.replace(/^github:/, '').replace(/^github\.com\//, '');
-    const slash = rest.indexOf('/');
-    return slash > 0 && slash < rest.length - 1;
-  }
-  const slash = s.indexOf('/');
-  if (slash <= 0 || slash === s.length - 1) return false;
-  return !/\.(oci|oci\.tar|oci\.tar\.gz|tar|tar\.gz|tgz|zip)$/i.test(s);
 }
 
 export function normalizeVersion(raw: string): string {
@@ -152,7 +117,7 @@ export function useModuleManager({
     setInstallError('');
     setBusyName('__install__');
     try {
-      await bridge.moduleInstallUrl(spec, []);
+      await bridge.moduleInstallUrl(spec);
       setSpecInput('');
       await onRefreshModules();
       return true;
@@ -174,9 +139,9 @@ export function useModuleManager({
       if (!picked) return false;
       const report =
         picked.path && bridge.moduleInstallPath
-          ? await bridge.moduleInstallPath(picked.path, [])
+          ? await bridge.moduleInstallPath(picked.path)
           : picked.bytes
-            ? await bridge.moduleInstallBytes(picked.bytes, [])
+            ? await bridge.moduleInstallBytes(picked.bytes)
             : null;
       if (report) {
         await onRefreshModules();
@@ -195,7 +160,7 @@ export function useModuleManager({
     const nextEnabled = isModuleUserDisabled(module);
     setBusyName(module.id);
     try {
-      const report = await bridge.moduleSetEnabled(module.id, nextEnabled, []);
+      const report = await bridge.moduleSetEnabled(module.id, nextEnabled);
       if (report.last_error) {
         showToast(report.last_error, 'error');
       } else if (nextEnabled && !report.enabled && report.warnings && report.warnings.length > 0) {

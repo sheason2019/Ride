@@ -245,7 +245,7 @@ export function CandidateModuleDetailView({
             {permissions.length > 0 ? (
               <ul className="m-0 flex list-disc flex-col gap-1 pl-4 leading-relaxed text-foreground/90 marker:text-muted-foreground">
                 {permissions.map((perm) => {
-                  const desc = describeModulePermission(t, perm);
+                  const desc = formatCjkSpacing(describeModulePermission(t, perm));
                   return (
                     <li key={perm}>
                       <span className="font-mono text-[11.5px]">{perm}</span>

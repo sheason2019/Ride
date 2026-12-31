@@ -1,7 +1,6 @@
 use ride_kernel::auth::{PeerCredential, stored_token};
 use ride_kernel::module::{
     BatchInstallReport, CandidateCatalogSnapshot, CandidateSourceView, ModuleReport, ModuleView,
-    RemoteModulePreview,
 };
 use ride_kernel::{
     ClusterResourceSnapshot, KernelRuntime, ModuleRpcExt, ModuleSyncState, NodeResourceSnapshot,
@@ -42,12 +41,10 @@ pub async fn modules_list(state: State<'_, HostState>) -> Result<Vec<ModuleView>
 pub async fn module_install_bytes(
     state: State<'_, HostState>,
     bytes: Vec<u8>,
-    approve: Option<Vec<String>>,
 ) -> Result<ModuleReport, Failure> {
-    let approve = approve.unwrap_or_default();
     state
         .peer()?
-        .modules_install(bytes, &approve)
+        .modules_install(bytes, &[])
         .await
         .map_err(Failure::from)
 }
@@ -56,9 +53,7 @@ pub async fn module_install_bytes(
 pub async fn module_install_path(
     state: State<'_, HostState>,
     path: String,
-    approve: Option<Vec<String>>,
 ) -> Result<ModuleReport, Failure> {
-    let approve = approve.unwrap_or_default();
     let peer = state.peer()?;
     let payload = ride_kernel::module::prepare_local_install(
         std::path::Path::new(&path),
@@ -68,39 +63,24 @@ pub async fn module_install_path(
     .map_err(Failure::invalid)?;
     match payload {
         ride_kernel::module::LocalModulePayload::Path(abs) => peer
-            .modules_install_path(&abs.to_string_lossy(), &approve)
+            .modules_install_path(&abs.to_string_lossy(), &[])
             .await
             .map_err(Failure::from),
         ride_kernel::module::LocalModulePayload::Archive(bytes) => peer
-            .modules_install(bytes, &approve)
+            .modules_install(bytes, &[])
             .await
             .map_err(Failure::from),
     }
 }
 
 #[tauri::command]
-pub async fn module_inspect_remote(
-    state: State<'_, HostState>,
-    spec: String,
-) -> Result<RemoteModulePreview, Failure> {
-    state
-        .peer()?
-        .module_channel()?
-        .inspect_remote(&spec)
-        .await
-        .map_err(Failure::from)
-}
-
-#[tauri::command]
 pub async fn module_install_url(
     state: State<'_, HostState>,
     spec: String,
-    approve: Option<Vec<String>>,
 ) -> Result<ModuleReport, Failure> {
-    let approve = approve.unwrap_or_default();
     state
         .peer()?
-        .modules_install_url(&spec, &approve)
+        .modules_install_url(&spec, &[])
         .await
         .map_err(Failure::from)
 }
@@ -199,12 +179,10 @@ pub async fn module_set_enabled(
     state: State<'_, HostState>,
     id: String,
     enabled: bool,
-    approve: Option<Vec<String>>,
 ) -> Result<ModuleReport, Failure> {
-    let approve = approve.unwrap_or_default();
     state
         .peer()?
-        .modules_set_enabled(&id, enabled, &approve)
+        .modules_set_enabled(&id, enabled, &[])
         .await
         .map_err(Failure::from)
 }

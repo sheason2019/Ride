@@ -251,6 +251,11 @@ impl Bus {
                 });
             }
         }
+        out.sort_by_key(|a| match a.default_permission {
+            DefaultPermission::Reject => 0,
+            DefaultPermission::Approve => 1,
+            DefaultPermission::Allow => 2,
+        });
         out
     }
 
@@ -783,6 +788,23 @@ impl Bus {
                 .await?;
                 let outcome: PromptOutcome = serde_json::from_slice(&raw)
                     .map_err(|err| KernelError::internal(err.to_string()))?;
+                match outcome.decision {
+                    Some(RuntimeApprovalDecision::AllowAlways) => {
+                        self.update_module_grant(
+                            &ModuleKey::new(caller),
+                            perm_id,
+                            PermissionDecision::Allow,
+                        );
+                    }
+                    Some(RuntimeApprovalDecision::DenyAlways) => {
+                        self.update_module_grant(
+                            &ModuleKey::new(caller),
+                            perm_id,
+                            PermissionDecision::Deny,
+                        );
+                    }
+                    _ => {}
+                }
                 if outcome.allowed {
                     Ok(())
                 } else {

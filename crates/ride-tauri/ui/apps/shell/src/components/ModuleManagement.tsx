@@ -46,13 +46,6 @@ export function getModuleStatus(
       : module.enabled
         ? 'bg-emerald-500'
         : 'bg-slate-400 dark:bg-slate-500';
-  const badgeVariant = hasWarning
-    ? ('warning' as const)
-    : hasError
-      ? ('destructive' as const)
-      : module.enabled
-        ? ('success' as const)
-        : ('secondary' as const);
   const label = isIncompatible
     ? t('moduleIncompatible')
     : hasError
@@ -60,7 +53,7 @@ export function getModuleStatus(
       : module.enabled
         ? t('moduleRunning')
         : t('moduleDisabled');
-  return { dotClass, badgeVariant, label, hasError };
+  return { dotClass, label, hasError };
 }
 
 function channelPatternMatches(pattern: string, channel: string): boolean {
@@ -404,7 +397,7 @@ function DefinedPermissionRow({
           <div className="px-3 pt-0.5 pb-3">
             <ul
               role="list"
-              className="m-0 flex list-none flex-col divide-y divide-glass-lead-line-subtle overflow-hidden rounded-lg bg-muted p-0"
+              className="m-0 flex list-none flex-col divide-y divide-glass-lead-line-subtle overflow-hidden rounded-lg bg-glass-inset p-0"
             >
               {consumers.map(({ module: caller, grant }) => {
                 const shortName = shortModuleName(caller.id);
@@ -492,8 +485,6 @@ export function ModuleExpandedDetails({
   highlightPermission = null,
   onSetGrant,
   onInspectModule,
-  showEmptyPermissions = true,
-  className,
 }: {
   moduleId: string;
   allModules?: ModuleView[];
@@ -503,8 +494,6 @@ export function ModuleExpandedDetails({
   highlightPermission?: string | null;
   onSetGrant?: (permission: string, decision: PermissionDecision) => void;
   onInspectModule?: (moduleId: string, permission?: string) => void;
-  showEmptyPermissions?: boolean;
-  className?: string;
 }) {
   const { t } = useTranslation();
   const idPrefix = useId();
@@ -585,10 +574,6 @@ export function ModuleExpandedDetails({
     }
   }, [highlightPermission, moduleId]);
 
-  const hasAny =
-    requiredPermissions.length > 0 || definedPermissions.length > 0 || showEmptyPermissions;
-  if (!hasAny) return null;
-
   const orderedDefs = [
     ...definedPermissions.filter((def) => (consumersByDefId.get(def.id)?.length ?? 0) > 0),
     ...definedPermissions.filter((def) => (consumersByDefId.get(def.id)?.length ?? 0) === 0),
@@ -646,7 +631,7 @@ export function ModuleExpandedDetails({
   );
 
   return (
-    <div className={cn('@container flex flex-col gap-5 text-xs', className)}>
+    <div className="@container flex flex-col gap-5 text-xs">
       <div className="flex flex-col gap-2">
         <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-muted-foreground">
           <span>{t('modulePermissions')}</span>
