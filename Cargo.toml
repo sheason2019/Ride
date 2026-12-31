@@ -27,15 +27,15 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.1.2-rc.2"
+version = "0.1.2-rc.3"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/sheason2019/Ride"
 
 [workspace.dependencies]
-ride-kernel = { version = "=0.1.2-rc.2", path = "crates/ride-kernel" }
-ride-ratatui = { version = "=0.1.2-rc.2", path = "crates/ride-ratatui" }
+ride-kernel = { version = "=0.1.2-rc.3", path = "crates/ride-kernel" }
+ride-ratatui = { version = "=0.1.2-rc.3", path = "crates/ride-ratatui" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 infer = { version = "0.22", default-features = false }
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "hooks", "backup"] }
