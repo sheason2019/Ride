@@ -19,7 +19,6 @@ crates/ride-tauri/ui/**/node_modules/
 crates/ride-tauri/ui/**/dist/
 crates/ride-std/ui/node_modules/
 crates/ride-std/ui/dist/
-crates/ride-std/ui/entries/avatar/public/models/*.vrm
 crates/ride-tauri/gen/schemas/
 crates/ride-tauri/gen/apple/
 *.log
