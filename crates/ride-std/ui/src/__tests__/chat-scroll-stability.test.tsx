@@ -473,14 +473,16 @@ describe('Chat message list scroll stability', () => {
     const firstRow = mountedRows[0];
     const firstIdx = Number(firstRow.getAttribute('data-index'));
     const firstStart = parseTranslateY(firstRow);
-    const liveTop = firstStart + 40;
+    const beforeHeight = firstRow.offsetHeight;
+    // Place liveTop strictly below firstRow.end so the row is genuinely above-fold
+    // regardless of whether ChatApp's hydration rAF has already settled.
+    const liveTop = firstStart + beforeHeight + 40;
 
     // Position JS scrollOffset at liveTop - 180, then advance live DOM scrollTop to liveTop WITHOUT a scroll event
     scroller.setTop(liveTop - 180);
     fireEvent.scroll(viewport);
     scroller.setTop(liveTop);
 
-    const beforeHeight = firstRow.offsetHeight;
     const delta = 320 - beforeHeight;
     measuredHeights.set(firstRow, 320);
     await act(async () => {
