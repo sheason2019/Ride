@@ -1,34 +1,25 @@
-//! Recursive dependency resolution and background installation for module packages.
+//! Recursive AsyncAPI channel dependency resolution and concurrent background installation.
 //!
 //! Direct user installs commit with [`ExplicitMode::MarkExplicit`]; transitive
-//! packages pulled to satisfy [`PackageDependency`] commit with
+//! providers pulled to satisfy required outbound AsyncAPI calls commit with
 //! [`ExplicitMode::AsDependency`], keeping `explicit: false` on new dependency
 //! records while never stripping an existing explicit flag.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use super::identity::{PackageDependency, storage_key};
-use super::install::{CommitOptions, ExplicitMode, ModuleLoader};
+use super::install::{ExplicitMode, ModuleLoader, PreparedModuleWithFp, StagedBatchEntry};
 use super::state::{ModuleSource, ModuleState};
-use super::{
-    ModuleDirs, layout, module_defined_permissions, module_effectively_enabled,
-    module_pending_permissions, oci,
-};
+use super::{ModuleDirs, layout, oci};
 use crate::asyncapi::{
     OperationAction, OperationMode, check_sender_to_receiver,
     kernel_spec::{is_reserved_namespace, lookup_builtin_rule},
 };
 use crate::identity::channel_pattern_matches;
-use crate::permissions::{PermissionDefinitionView, builtin_kernel_definitions};
 use crate::wasm::ModuleManifest;
 use crate::wasm::bus::patterns_overlap;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum DepBlockReason {
-    PendingApproval(String),
-    Hard(String),
-}
+const DEP_PULL_CONCURRENCY: usize = 4;
 
 pub(super) struct DependencyPlan {
     /// Deterministic topological startup order (dependencies before dependents).
@@ -37,7 +28,7 @@ pub(super) struct DependencyPlan {
     /// (non-optional) dependency installed, SemVer-compatible, and active.
     pub(super) active_ids: HashSet<String>,
     /// Reason why a locally runnable module is blocked from activating.
-    pub(super) blocked: HashMap<String, DepBlockReason>,
+    pub(super) blocked: HashMap<String, String>,
     /// Non-blocking directional AsyncAPI schema/mode compatibility warnings per module ID.
     pub(super) warnings: HashMap<String, Vec<String>>,
 }
@@ -45,7 +36,7 @@ pub(super) struct DependencyPlan {
 pub(super) fn resolve_channel_providers(
     consumer: &ModuleManifest,
     entries: &[(&ModuleState, Option<&ModuleManifest>)],
-) -> (Vec<String>, Option<DepBlockReason>) {
+) -> (Vec<String>, Option<String>) {
     let mut deps = Vec::new();
     let Some(spec) = consumer.compiled_asyncapi() else {
         return (deps, None);
@@ -84,14 +75,14 @@ pub(super) fn resolve_channel_providers(
                 deps.push(id);
             }
         } else if let Some(err) = mode_err {
-            return (deps, Some(DepBlockReason::Hard(err)));
+            return (deps, Some(err));
         } else {
             return (
                 deps,
-                Some(DepBlockReason::Hard(format!(
+                Some(format!(
                     "waiting for provider of channel `{}` (not installed)",
                     op.pattern
-                ))),
+                )),
             );
         }
     }
@@ -209,30 +200,15 @@ pub(super) fn effective_required_dep_ids(
     manifest: &ModuleManifest,
     entries: &[(&ModuleState, Option<&ModuleManifest>)],
 ) -> Vec<String> {
-    if manifest.is_meta_package() {
-        manifest
-            .packages
-            .iter()
-            .filter(|d| !d.optional && d.package != manifest.id)
-            .map(|d| d.package.clone())
-            .collect()
-    } else {
-        resolve_channel_providers(manifest, entries).0
-    }
+    resolve_channel_providers(manifest, entries).0
 }
 
 /// Computes topological startup order and effective activation state across all
-/// installed modules. Meta-packages resolve via `packages`; WASM modules resolve
-/// via required outbound AsyncAPI `request` / `request_stream` operations.
+/// installed modules via required outbound AsyncAPI `request` / `request_stream`
+/// operations.
 pub(super) fn compute_dependency_plan(
     entries: &[(&ModuleState, Option<&ModuleManifest>)],
 ) -> DependencyPlan {
-    let mut all_defs = builtin_kernel_definitions();
-    for &(_, manifest) in entries {
-        if let Some(m) = manifest {
-            all_defs.extend(module_defined_permissions(m));
-        }
-    }
     let by_id: HashMap<&str, (&ModuleState, Option<&ModuleManifest>)> = entries
         .iter()
         .map(|&(state, manifest)| (state.id.as_str(), (state, manifest)))
@@ -240,23 +216,13 @@ pub(super) fn compute_dependency_plan(
 
     // 1. Precompute effective dependency IDs per module.
     let mut dep_ids_map: HashMap<String, Vec<String>> = HashMap::with_capacity(entries.len());
-    let mut channel_block_map: HashMap<String, DepBlockReason> = HashMap::new();
+    let mut channel_block_map: HashMap<String, String> = HashMap::new();
     for &(state, manifest) in entries {
         if let Some(m) = manifest {
-            if m.is_meta_package() {
-                let ids = m
-                    .packages
-                    .iter()
-                    .filter(|d| !d.optional && d.package != state.id)
-                    .map(|d| d.package.clone())
-                    .collect();
-                dep_ids_map.insert(state.id.clone(), ids);
-            } else {
-                let (ids, block) = resolve_channel_providers(m, entries);
-                dep_ids_map.insert(state.id.clone(), ids);
-                if let Some(reason) = block {
-                    channel_block_map.insert(state.id.clone(), reason);
-                }
+            let (ids, block) = resolve_channel_providers(m, entries);
+            dep_ids_map.insert(state.id.clone(), ids);
+            if let Some(reason) = block {
+                channel_block_map.insert(state.id.clone(), reason);
             }
         }
     }
@@ -267,8 +233,8 @@ pub(super) fn compute_dependency_plan(
     // 3. Inductive (least fixed-point) effective activation.
     let mut locally_runnable: HashSet<String> = HashSet::new();
     for &(state, manifest) in entries {
-        if let Some(m) = manifest
-            && module_effectively_enabled(m, state, &all_defs)
+        if manifest.is_some()
+            && !state.disabled
             && state.last_error.is_none()
             && !channel_block_map.contains_key(&state.id)
         {
@@ -282,21 +248,9 @@ pub(super) fn compute_dependency_plan(
             if !locally_runnable.contains(id) || active_ids.contains(id) {
                 continue;
             }
-            let Some((_, Some(m))) = by_id.get(id.as_str()) else {
-                continue;
-            };
-            let deps_ok = if m.is_meta_package() {
-                m.packages.iter().filter(|d| !d.optional).all(|dep| {
-                    let Some((_, Some(dep_m))) = by_id.get(dep.package.as_str()) else {
-                        return false;
-                    };
-                    dep.matches_version(&dep_m.version) && active_ids.contains(&dep.package)
-                })
-            } else {
-                dep_ids_map
-                    .get(id)
-                    .is_some_and(|ids| ids.iter().all(|dep_id| active_ids.contains(dep_id)))
-            };
+            let deps_ok = dep_ids_map
+                .get(id)
+                .is_some_and(|ids| ids.iter().all(|dep_id| active_ids.contains(dep_id)));
             if deps_ok {
                 active_ids.insert(id.clone());
                 added = true;
@@ -314,8 +268,8 @@ pub(super) fn compute_dependency_plan(
             continue;
         }
         if let Some(reason) = channel_block_map.get(id) {
-            if let Some((state, Some(m))) = by_id.get(id.as_str())
-                && module_effectively_enabled(m, state, &all_defs)
+            if let Some((state, Some(_))) = by_id.get(id.as_str())
+                && !state.disabled
                 && state.last_error.is_none()
             {
                 blocked.insert(id.clone(), reason.clone());
@@ -325,16 +279,12 @@ pub(super) fn compute_dependency_plan(
         if !locally_runnable.contains(id) {
             continue;
         }
-        if let Some((_, Some(m))) = by_id.get(id.as_str())
-            && let Some(reason) = classify_block_reason(
-                m,
-                dep_ids_map.get(id).map(Vec::as_slice).unwrap_or(&[]),
-                &by_id,
-                &active_ids,
-                &blocked,
-                &all_defs,
-            )
-        {
+        if let Some(reason) = classify_block_reason(
+            dep_ids_map.get(id).map(Vec::as_slice).unwrap_or(&[]),
+            &by_id,
+            &active_ids,
+            &blocked,
+        ) {
             blocked.insert(id.clone(), reason);
         }
     }
@@ -368,20 +318,11 @@ fn kahn_start_order(
 ) -> Vec<String> {
     let mut indegree: HashMap<String, usize> = HashMap::with_capacity(entries.len());
     let mut dependents: HashMap<String, Vec<String>> = HashMap::new();
-    for &(state, manifest) in entries {
+    for &(state, _) in entries {
         indegree.entry(state.id.clone()).or_insert(0);
         let mut seen_deps = HashSet::new();
-        let dep_iter: Vec<&str> = if let Some(m) = manifest
-            && m.is_meta_package()
-        {
-            m.packages.iter().map(|d| d.package.as_str()).collect()
-        } else {
-            dep_ids_map
-                .get(&state.id)
-                .map(|v| v.iter().map(String::as_str).collect())
-                .unwrap_or_default()
-        };
-        for dep_id in dep_iter {
+        let dep_iter: &[String] = dep_ids_map.get(&state.id).map(Vec::as_slice).unwrap_or(&[]);
+        for dep_id in dep_iter.iter().map(String::as_str) {
             if dep_id != state.id.as_str() && by_id.contains_key(dep_id) && seen_deps.insert(dep_id)
             {
                 *indegree.entry(state.id.clone()).or_insert(0) += 1;
@@ -423,75 +364,39 @@ fn kahn_start_order(
 }
 
 fn classify_block_reason(
-    manifest: &ModuleManifest,
     resolved_deps: &[String],
     by_id: &HashMap<&str, (&ModuleState, Option<&ModuleManifest>)>,
     active_ids: &HashSet<String>,
-    blocked: &HashMap<String, DepBlockReason>,
-    all_defs: &[PermissionDefinitionView],
-) -> Option<DepBlockReason> {
-    let mut pending_reason: Option<String> = None;
-    let check_ids: Vec<&str> = if manifest.is_meta_package() {
-        manifest
-            .packages
-            .iter()
-            .filter(|d| !d.optional)
-            .map(|d| d.package.as_str())
-            .collect()
-    } else {
-        resolved_deps.iter().map(String::as_str).collect()
-    };
-    for dep_id in check_ids {
+    blocked: &HashMap<String, String>,
+) -> Option<String> {
+    for dep_id in resolved_deps.iter().map(String::as_str) {
         match by_id.get(dep_id) {
             None => {
-                return Some(DepBlockReason::Hard(format!(
-                    "waiting for dependency `{dep_id}` (not installed)"
-                )));
+                return Some(format!("waiting for dependency `{dep_id}` (not installed)"));
             }
             Some((_, None)) => {
-                return Some(DepBlockReason::Hard(format!(
+                return Some(format!(
                     "waiting for dependency `{dep_id}` (invalid manifest)"
-                )));
+                ));
             }
-            Some((dep_state, Some(dep_m))) => {
+            Some((dep_state, Some(_))) => {
                 if active_ids.contains(dep_id) {
                     continue;
                 }
-                match blocked.get(dep_id) {
-                    Some(DepBlockReason::Hard(reason)) => {
-                        return Some(DepBlockReason::Hard(format!(
-                            "waiting for dependency `{dep_id}` ({reason})"
-                        )));
-                    }
-                    Some(DepBlockReason::PendingApproval(_)) => {
-                        pending_reason.get_or_insert_with(|| {
-                            format!("waiting for dependency `{dep_id}` (pending approval)")
-                        });
-                    }
-                    None => {
-                        if !module_pending_permissions(dep_m, dep_state, all_defs).is_empty() {
-                            pending_reason.get_or_insert_with(|| {
-                                format!("waiting for dependency `{dep_id}` (pending approval)")
-                            });
-                        } else if dep_state.disabled {
-                            return Some(DepBlockReason::Hard(format!(
-                                "waiting for dependency `{dep_id}` (disabled)"
-                            )));
-                        } else if dep_state.last_error.is_some() {
-                            return Some(DepBlockReason::Hard(format!(
-                                "waiting for dependency `{dep_id}` (runtime error)"
-                            )));
-                        } else {
-                            return Some(DepBlockReason::Hard(format!(
-                                "circular dependency involving `{dep_id}`"
-                            )));
-                        }
-                    }
+                if let Some(reason) = blocked.get(dep_id) {
+                    return Some(format!("waiting for dependency `{dep_id}` ({reason})"));
                 }
+                if dep_state.disabled {
+                    return Some(format!("waiting for dependency `{dep_id}` (disabled)"));
+                }
+                if dep_state.last_error.is_some() {
+                    return Some(format!("waiting for dependency `{dep_id}` (runtime error)"));
+                }
+                return Some(format!("circular dependency involving `{dep_id}`"));
             }
         }
     }
-    pending_reason.map(DepBlockReason::PendingApproval)
+    None
 }
 
 pub(super) enum DepSourceContext {
@@ -500,47 +405,51 @@ pub(super) enum DepSourceContext {
     ArchiveOnly,
 }
 
+enum DiscoveredProvider {
+    Local {
+        id: String,
+        path: PathBuf,
+    },
+    Remote {
+        id: String,
+        candidate_ref: Option<String>,
+    },
+}
+
+impl DiscoveredProvider {
+    fn id(&self) -> &str {
+        match self {
+            Self::Local { id, .. } | Self::Remote { id, .. } => id,
+        }
+    }
+}
+
 impl ModuleLoader {
-    /// Resolve and install missing transitive dependencies for `root_manifest`.
+    /// Resolve and install missing transitive AsyncAPI channel dependencies wave by wave,
+    /// fetching remote providers concurrently and compiling each wave's WASM modules in parallel.
     /// Caller must already hold `self.lock`.
     pub(super) async fn resolve_and_install_dependencies(
         &self,
         bus: &crate::wasm::Bus,
-        root_manifest: &ModuleManifest,
+        roots: &[ModuleManifest],
         source_ctx: &DepSourceContext,
         approve: &[String],
+        precompiled: &mut HashMap<String, PreparedModuleWithFp>,
         warnings: &mut Vec<String>,
     ) {
-        let mut queue = VecDeque::from([root_manifest.clone()]);
-        let mut visited = HashSet::from([root_manifest.id.clone()]);
+        let mut frontier: Vec<ModuleManifest> = roots.to_vec();
+        let mut visited: HashSet<String> = roots.iter().map(|m| m.id.clone()).collect();
 
-        while let Some(manifest) = queue.pop_front() {
+        while !frontier.is_empty() {
             let installed = self.installed_manifests();
-            if manifest.is_meta_package() {
-                for dep in &manifest.packages {
-                    if let Some(existing) = installed.iter().find(|m| m.id == dep.package) {
-                        if !dep.matches_version(&existing.version) && !dep.optional {
-                            warnings.push(format!(
-                                "incompatible dependency `{}`: installed {} does not satisfy `{}`",
-                                dep.package,
-                                existing.version,
-                                dep.version.as_deref().unwrap_or("*")
-                            ));
-                        }
-                        if visited.insert(existing.id.clone()) {
-                            queue.push_back(existing.clone());
-                        }
-                        continue;
-                    }
-                    if !visited.insert(dep.package.clone()) {
-                        continue;
-                    }
-                    self.enqueue_dependency_install(
-                        bus, dep, source_ctx, approve, &mut queue, warnings,
-                    )
-                    .await;
-                }
-            } else if let Some(spec) = manifest.compiled_asyncapi() {
+            let mut next_frontier = Vec::new();
+            let mut missing_targets: Vec<DiscoveredProvider> = Vec::new();
+            let mut queued_ids: HashSet<String> = HashSet::new();
+
+            for manifest in frontier {
+                let Some(spec) = manifest.compiled_asyncapi() else {
+                    continue;
+                };
                 for op in spec.required_upstream_calls() {
                     if is_reserved_namespace(&op.pattern) {
                         continue;
@@ -551,29 +460,54 @@ impl ModuleLoader {
                                 .is_some_and(|s| s.find_authority(&op.pattern).is_some())
                     }) {
                         if visited.insert(existing.id.clone()) {
-                            queue.push_back(existing.clone());
+                            next_frontier.push(existing.clone());
                         }
                         continue;
                     }
-                    let Some(target_id) =
+                    let Some(provider) =
                         self.find_provider_for_channel(&op.pattern, source_ctx, warnings)
                     else {
                         continue;
                     };
-                    if !visited.insert(target_id.clone()) {
-                        continue;
+                    let id = provider.id().to_string();
+                    if visited.insert(id.clone()) && queued_ids.insert(id) {
+                        missing_targets.push(provider);
                     }
-                    let dep = PackageDependency {
-                        package: target_id,
-                        version: None,
-                        optional: false,
-                    };
-                    self.enqueue_dependency_install(
-                        bus, &dep, source_ctx, approve, &mut queue, warnings,
-                    )
-                    .await;
                 }
             }
+
+            if !missing_targets.is_empty() {
+                let staged = self
+                    .fetch_and_stage_dependency_wave(missing_targets, source_ctx, warnings)
+                    .await;
+                if !staged.is_empty() {
+                    let entry_refs: Vec<&StagedBatchEntry> = staged.iter().collect();
+                    let mut compiled_map = self
+                        .compile_staged_entries_parallel(bus, &entry_refs, approve, true)
+                        .await;
+                    for entry in staged {
+                        let target_id = entry.manifest.id.clone();
+                        let manifest = entry.manifest.clone();
+                        let compiled_entry = compiled_map.remove(&target_id);
+                        match self
+                            .commit_staged_entry_deferred(
+                                bus,
+                                entry,
+                                approve,
+                                true,
+                                compiled_entry,
+                                precompiled,
+                            )
+                            .await
+                        {
+                            Ok(_) => next_frontier.push(manifest),
+                            Err(err) => warnings.push(format!("dependency `{target_id}`: {err}")),
+                        }
+                    }
+                }
+            }
+
+            frontier = next_frontier;
         }
     }
 
@@ -582,13 +516,15 @@ impl ModuleLoader {
         channel_pattern: &str,
         source_ctx: &DepSourceContext,
         warnings: &mut Vec<String>,
-    ) -> Option<String> {
+    ) -> Option<DiscoveredProvider> {
         match source_ctx {
             DepSourceContext::LocalDir(dir) => {
-                let mut matches = Vec::new();
+                let mut matches: Vec<(String, PathBuf)> = Vec::new();
                 if let Ok(read) = std::fs::read_dir(dir) {
-                    for entry in read.filter_map(Result::ok) {
-                        let path = entry.path();
+                    let mut paths: Vec<PathBuf> =
+                        read.filter_map(Result::ok).map(|e| e.path()).collect();
+                    paths.sort();
+                    for path in paths {
                         if !layout::is_oci_layout_path(&path) {
                             continue;
                         }
@@ -598,14 +534,17 @@ impl ModuleLoader {
                                 .authority_patterns()
                                 .iter()
                                 .any(|p| channel_pattern_matches(p, channel_pattern))
-                            && !matches.contains(&pkg.manifest.id)
+                            && !matches.iter().any(|(id, _)| id == &pkg.manifest.id)
                         {
-                            matches.push(pkg.manifest.id);
+                            matches.push((pkg.manifest.id, path));
                         }
                     }
                 }
                 match matches.len() {
-                    1 => matches.into_iter().next(),
+                    1 => {
+                        let (id, path) = matches.into_iter().next()?;
+                        Some(DiscoveredProvider::Local { id, path })
+                    }
                     0 => {
                         warnings.push(format!(
                             "no local sibling package provides channel `{channel_pattern}` in {}",
@@ -614,9 +553,10 @@ impl ModuleLoader {
                         None
                     }
                     _ => {
+                        let ids: Vec<&str> = matches.iter().map(|(id, _)| id.as_str()).collect();
                         warnings.push(format!(
                             "multiple local packages provide channel `{channel_pattern}`: {}",
-                            matches.join(", ")
+                            ids.join(", ")
                         ));
                         None
                     }
@@ -635,7 +575,7 @@ impl ModuleLoader {
                     .filter(|s| s.enabled)
                     .map(|s| s.reference.as_str())
                     .collect();
-                let mut matches = Vec::new();
+                let mut matches: Vec<(String, Option<String>)> = Vec::new();
                 for entry in snapshot
                     .modules
                     .iter()
@@ -645,13 +585,18 @@ impl ModuleLoader {
                         .provides_channels
                         .iter()
                         .any(|p| channel_pattern_matches(p, channel_pattern))
-                        && !matches.contains(&entry.id)
+                        && !matches.iter().any(|(id, _)| id == &entry.id)
                     {
-                        matches.push(entry.id.clone());
+                        let cand_ref = (!entry.entry.reference.trim().is_empty())
+                            .then(|| entry.entry.reference.clone());
+                        matches.push((entry.id.clone(), cand_ref));
                     }
                 }
                 match matches.len() {
-                    1 => matches.into_iter().next(),
+                    1 => {
+                        let (id, candidate_ref) = matches.into_iter().next()?;
+                        Some(DiscoveredProvider::Remote { id, candidate_ref })
+                    }
                     0 => {
                         warnings.push(format!(
                             "no subscribed candidate catalog provides channel `{channel_pattern}`"
@@ -659,9 +604,10 @@ impl ModuleLoader {
                         None
                     }
                     _ => {
+                        let ids: Vec<&str> = matches.iter().map(|(id, _)| id.as_str()).collect();
                         warnings.push(format!(
                             "multiple candidate modules provide channel `{channel_pattern}`: {}",
-                            matches.join(", ")
+                            ids.join(", ")
                         ));
                         None
                     }
@@ -676,107 +622,106 @@ impl ModuleLoader {
         }
     }
 
-    async fn enqueue_dependency_install(
+    async fn fetch_and_stage_dependency_wave(
         &self,
-        bus: &crate::wasm::Bus,
-        dep: &PackageDependency,
+        targets: Vec<DiscoveredProvider>,
         source_ctx: &DepSourceContext,
-        approve: &[String],
-        queue: &mut VecDeque<ModuleManifest>,
         warnings: &mut Vec<String>,
-    ) {
-        match self
-            .install_dependency_target(bus, &dep.package, source_ctx, approve)
-            .await
-        {
-            Ok(dep_manifest) => {
-                if !dep.matches_version(&dep_manifest.version) && !dep.optional {
-                    warnings.push(format!(
-                        "incompatible dependency `{}`: installed {} does not satisfy `{}`",
-                        dep.package,
-                        dep_manifest.version,
-                        dep.version.as_deref().unwrap_or("*")
-                    ));
-                }
-                queue.push_back(dep_manifest);
-            }
-            Err(err) => {
-                if !dep.optional {
-                    warnings.push(format!("dependency `{}`: {err}", dep.package));
-                }
-            }
-        }
-    }
+    ) -> Vec<StagedBatchEntry> {
+        use futures::stream::{self, StreamExt};
 
-    async fn install_dependency_target(
-        &self,
-        bus: &crate::wasm::Bus,
-        target_id: &str,
-        source_ctx: &DepSourceContext,
-        approve: &[String],
-    ) -> Result<ModuleManifest, String> {
         match source_ctx {
-            DepSourceContext::LocalDir(dir) => {
-                let candidate = find_local_dependency_package(dir, target_id).ok_or_else(|| {
-                    format!(
-                        "sibling package for `{target_id}` not found in {}",
-                        dir.display()
-                    )
-                })?;
-                let pkg = layout::load_oci_layout(&candidate)?;
-                let staging = layout::stage_oci_package(&self.context.paths, &pkg)?;
-                let source = ModuleSource::Oci {
-                    reference: candidate.display().to_string(),
-                    digest: pkg.manifest_digest,
-                    config_digest: pkg.config_digest,
-                    metadata_digest: pkg.metadata_digest,
-                    last_good_digest: None,
-                };
-                self.commit_staged_module(
-                    bus,
-                    &pkg.manifest,
-                    &staging,
-                    approve,
-                    CommitOptions {
-                        source,
-                        expected_id: Some(target_id),
-                        preserve_last_good: true,
-                        inherit_approvals: true,
-                        explicit: ExplicitMode::AsDependency,
-                    },
-                )
-                .await?;
-                Ok(pkg.manifest)
+            DepSourceContext::LocalDir(_) => {
+                let mut staged = Vec::with_capacity(targets.len());
+                for target in targets {
+                    let DiscoveredProvider::Local { id, path } = target else {
+                        continue;
+                    };
+                    match layout::load_oci_layout(&path).and_then(|pkg| {
+                        let staging_dir = layout::stage_oci_package(&self.context.paths, &pkg)?;
+                        Ok((pkg, staging_dir))
+                    }) {
+                        Ok((pkg, staging_dir)) => staged.push(StagedBatchEntry {
+                            manifest: pkg.manifest,
+                            staging_dir,
+                            source: ModuleSource::Oci {
+                                reference: path.display().to_string(),
+                                digest: pkg.manifest_digest,
+                                config_digest: pkg.config_digest,
+                                metadata_digest: pkg.metadata_digest,
+                                last_good_digest: None,
+                            },
+                            expected_id: Some(id),
+                            explicit: ExplicitMode::AsDependency,
+                            preserve_last_good: true,
+                        }),
+                        Err(err) => warnings.push(format!("dependency `{id}`: {err}")),
+                    }
+                }
+                staged
             }
             DepSourceContext::Remote { tag_hint } => {
-                let spec = append_tag_hint_if_untagged(target_id, tag_hint.as_deref());
-                let pulled = oci::pull_and_stage(&self.context.paths, &spec).await?;
-                let source = ModuleSource::Oci {
-                    reference: pulled.reference,
-                    digest: pulled.manifest_digest,
-                    config_digest: pulled.config_digest,
-                    metadata_digest: pulled.metadata_digest,
-                    last_good_digest: None,
-                };
-                self.commit_staged_module(
-                    bus,
-                    &pulled.manifest,
-                    &pulled.staging_dir,
-                    approve,
-                    CommitOptions {
-                        source,
-                        expected_id: Some(target_id),
-                        preserve_last_good: true,
-                        inherit_approvals: true,
-                        explicit: ExplicitMode::AsDependency,
-                    },
-                )
-                .await?;
-                Ok(pulled.manifest)
+                let paths = self.context.paths.clone();
+                let tag_hint = tag_hint.clone();
+                let mut pulled_slots: Vec<(
+                    usize,
+                    String,
+                    String,
+                    Result<oci::CachedOciModule, String>,
+                )> = stream::iter(targets.into_iter().enumerate())
+                    .map(|(idx, target)| {
+                        let paths = paths.clone();
+                        let tag_hint = tag_hint.clone();
+                        async move {
+                            let (id, candidate_ref) = match target {
+                                DiscoveredProvider::Remote { id, candidate_ref } => {
+                                    (id, candidate_ref)
+                                }
+                                DiscoveredProvider::Local { id, .. } => (id, None),
+                            };
+                            let spec = match tag_hint.as_deref() {
+                                Some(tag) => append_tag_hint_if_untagged(&id, Some(tag)),
+                                None => candidate_ref.unwrap_or_else(|| id.clone()),
+                            };
+                            let res = oci::pull_to_cas(&paths, &spec).await;
+                            (idx, id, spec, res)
+                        }
+                    })
+                    .buffer_unordered(DEP_PULL_CONCURRENCY)
+                    .collect()
+                    .await;
+                pulled_slots.sort_by_key(|(idx, _, _, _)| *idx);
+
+                let mut staged = Vec::with_capacity(pulled_slots.len());
+                for (_, id, spec, res) in pulled_slots {
+                    let pulled = match res {
+                        Ok(cached) => match cached.stage(&self.context.paths) {
+                            Ok(pulled) => Ok(pulled),
+                            Err(_) => oci::pull_and_stage(&self.context.paths, &spec).await,
+                        },
+                        Err(err) => Err(err),
+                    };
+                    match pulled {
+                        Ok(pulled) => staged.push(StagedBatchEntry {
+                            manifest: pulled.manifest,
+                            staging_dir: pulled.staging_dir,
+                            source: ModuleSource::Oci {
+                                reference: pulled.reference,
+                                digest: pulled.manifest_digest,
+                                config_digest: pulled.config_digest,
+                                metadata_digest: pulled.metadata_digest,
+                                last_good_digest: None,
+                            },
+                            expected_id: Some(id),
+                            explicit: ExplicitMode::AsDependency,
+                            preserve_last_good: true,
+                        }),
+                        Err(err) => warnings.push(format!("dependency `{id}`: {err}")),
+                    }
+                }
+                staged
             }
-            DepSourceContext::ArchiveOnly => Err(format!(
-                "cannot auto-fetch `{target_id}` when installing from standalone archive bytes"
-            )),
+            DepSourceContext::ArchiveOnly => Vec::new(),
         }
     }
 
@@ -880,41 +825,34 @@ fn append_tag_hint_if_untagged(resolved: &str, tag_hint: Option<&str>) -> String
     format!("{resolved}:{tag}")
 }
 
-fn find_local_dependency_package(dir: &Path, target_id: &str) -> Option<PathBuf> {
-    let leaf = target_id.rsplit('/').next().filter(|s| !s.is_empty())?;
-    let skey = storage_key(target_id);
-    for stem in [leaf, skey.as_str()] {
-        for ext in [".oci", ".oci.tar", ".oci.tar.gz"] {
-            let candidate = dir.join(format!("{stem}{ext}"));
-            if layout::is_oci_layout_path(&candidate) {
-                return Some(candidate);
-            }
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::module::oci_contract::{
         OCI_INDEX_MEDIA_TYPE, OCI_MANIFEST_MEDIA_TYPE, RIDE_MODULE_METADATA_MEDIA_TYPE,
-        WASM_CONFIG_MEDIA_TYPE, WasmOciConfig,
+        RIDE_WASM_MEDIA_TYPE, WASM_CONFIG_MEDIA_TYPE, WasmOciConfig,
     };
     use crate::module::{LoaderContext, sha256_hex};
     use crate::wasm::PROTOCOL_VERSION;
     use crate::{NodeRole, Orchestrator, RidePaths, WasmRuntime};
     use serde_json::json;
+    use std::path::Path;
     use std::sync::Arc;
 
-    fn write_meta_oci_layout(layout_dir: &Path, metadata_json: serde_json::Value) {
+    fn write_wasm_oci_layout(layout_dir: &Path, mut metadata_json: serde_json::Value) {
+        let wasm_bytes = crate::module::test_network_listener_wasm();
+        let wasm_sha = sha256_hex(&wasm_bytes);
+        if let Some(obj) = metadata_json.as_object_mut() {
+            obj.entry("wasm".to_string())
+                .or_insert_with(|| json!("module.wasm"));
+        }
         let metadata_bytes = serde_json::to_vec_pretty(&metadata_json).unwrap();
         let meta_sha = sha256_hex(&metadata_bytes);
         let cfg = WasmOciConfig {
             created: None,
             architecture: "wasm".to_string(),
             os: "wasip3".to_string(),
-            layer_digests: Vec::new(),
+            layer_digests: vec![format!("sha256:{wasm_sha}")],
             component: None,
         };
         let cfg_bytes = serde_json::to_vec_pretty(&cfg).unwrap();
@@ -928,14 +866,24 @@ mod tests {
                 "digest": format!("sha256:{cfg_sha}"),
                 "size": cfg_bytes.len(),
             },
-            "layers": [{
-                "mediaType": RIDE_MODULE_METADATA_MEDIA_TYPE,
-                "digest": format!("sha256:{meta_sha}"),
-                "size": metadata_bytes.len(),
-                "annotations": {
-                    "org.opencontainers.image.title": "module.json"
+            "layers": [
+                {
+                    "mediaType": RIDE_WASM_MEDIA_TYPE,
+                    "digest": format!("sha256:{wasm_sha}"),
+                    "size": wasm_bytes.len(),
+                    "annotations": {
+                        "org.opencontainers.image.title": "module.wasm"
+                    }
+                },
+                {
+                    "mediaType": RIDE_MODULE_METADATA_MEDIA_TYPE,
+                    "digest": format!("sha256:{meta_sha}"),
+                    "size": metadata_bytes.len(),
+                    "annotations": {
+                        "org.opencontainers.image.title": "module.json"
+                    }
                 }
-            }]
+            ]
         });
         let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
         let manifest_sha = sha256_hex(&manifest_bytes);
@@ -951,6 +899,7 @@ mod tests {
 
         let blobs = layout_dir.join("blobs/sha256");
         std::fs::create_dir_all(&blobs).unwrap();
+        std::fs::write(blobs.join(&wasm_sha), wasm_bytes).unwrap();
         std::fs::write(blobs.join(&cfg_sha), cfg_bytes).unwrap();
         std::fs::write(blobs.join(&meta_sha), metadata_bytes).unwrap();
         std::fs::write(blobs.join(&manifest_sha), manifest_bytes).unwrap();
@@ -964,6 +913,43 @@ mod tests {
             serde_json::to_vec_pretty(&index).unwrap(),
         )
         .unwrap();
+    }
+
+    fn rpc_asyncapi(provides: Option<&str>, requires: &[&str]) -> serde_json::Value {
+        let mut channels = serde_json::Map::new();
+        let mut operations = serde_json::Map::new();
+        if let Some(addr) = provides {
+            channels.insert(
+                "serve".into(),
+                json!({ "address": addr, "x-default-permissions": "allow" }),
+            );
+            operations.insert(
+                "serveOp".into(),
+                json!({
+                    "action": "receive",
+                    "channel": { "$ref": "#/channels/serve" },
+                    "x-mode": "request"
+                }),
+            );
+        }
+        for (idx, addr) in requires.iter().enumerate() {
+            let ch = format!("req{idx}");
+            channels.insert(ch.clone(), json!({ "address": addr }));
+            operations.insert(
+                format!("call{idx}"),
+                json!({
+                    "action": "send",
+                    "channel": { "$ref": format!("#/channels/{ch}") },
+                    "x-mode": "request"
+                }),
+            );
+        }
+        json!({
+            "asyncapi": "3.0.0",
+            "info": { "title": "test", "version": "0.1.0" },
+            "channels": channels,
+            "operations": operations,
+        })
     }
 
     fn setup_loader(root: &Path) -> (Orchestrator, Arc<ModuleLoader>) {
@@ -994,13 +980,12 @@ mod tests {
     #[test]
     #[allow(
         clippy::too_many_lines,
-        reason = "single scenario testing topo order, disable, pending, mismatch, and cycles"
+        reason = "single scenario testing topo order, disable, sandbox, mismatch, and cycles"
     )]
     fn compute_dependency_plan_orders_topologically_and_cascades_blocks() {
         let mut s_provider = ModuleState::new("ghcr.io/acme/provider", "0.1.2-dev.4");
         let s_agent = ModuleState::new("ghcr.io/acme/agent", "0.1.2-dev.4");
         let s_peer = ModuleState::new("ghcr.io/acme/peer", "0.1.2-dev.4");
-        let s_meta = ModuleState::new("ghcr.io/acme/meta", "0.1.2-dev.4");
 
         let m_provider = ModuleManifest::new("ghcr.io/acme/provider")
             .with_version("0.1.2-dev.4")
@@ -1060,22 +1045,9 @@ mod tests {
                 }),
             ))
             .unwrap();
-        let m_meta = ModuleManifest::new("ghcr.io/acme/meta")
-            .with_version("0.1.2-dev.4")
-            .with_package(PackageDependency {
-                package: "ghcr.io/acme/agent".into(),
-                version: Some("0.1.0".into()),
-                optional: false,
-            })
-            .with_package(PackageDependency {
-                package: "ghcr.io/acme/peer".into(),
-                version: Some("0.1.0".into()),
-                optional: true,
-            });
 
         // All enabled: dependencies strictly precede dependents via AsyncAPI channels.
         let plan = compute_dependency_plan(&[
-            (&s_meta, Some(&m_meta)),
             (&s_peer, Some(&m_peer)),
             (&s_agent, Some(&m_agent)),
             (&s_provider, Some(&m_provider)),
@@ -1083,32 +1055,26 @@ mod tests {
         let pos = |id: &str| plan.start_order.iter().position(|x| x == id).unwrap();
         assert!(pos("ghcr.io/acme/provider") < pos("ghcr.io/acme/agent"));
         assert!(pos("ghcr.io/acme/agent") < pos("ghcr.io/acme/peer"));
-        assert!(pos("ghcr.io/acme/agent") < pos("ghcr.io/acme/meta"));
-        assert_eq!(plan.active_ids.len(), 4);
+        assert_eq!(plan.active_ids.len(), 3);
         assert!(plan.blocked.is_empty());
 
-        // Disabling provider transitively hard-blocks agent, peer, and meta.
+        // Disabling provider transitively hard-blocks agent and peer.
         s_provider.disabled = true;
         let blocked_plan = compute_dependency_plan(&[
-            (&s_meta, Some(&m_meta)),
             (&s_peer, Some(&m_peer)),
             (&s_agent, Some(&m_agent)),
             (&s_provider, Some(&m_provider)),
         ]);
         assert!(blocked_plan.active_ids.is_empty());
-        for id in [
-            "ghcr.io/acme/agent",
-            "ghcr.io/acme/peer",
-            "ghcr.io/acme/meta",
-        ] {
+        for id in ["ghcr.io/acme/agent", "ghcr.io/acme/peer"] {
             assert!(
-                matches!(blocked_plan.blocked.get(id), Some(DepBlockReason::Hard(_))),
-                "expected Hard block for {id}, got {:?}",
+                blocked_plan.blocked.contains_key(id),
+                "expected block for {id}, got {:?}",
                 blocked_plan.blocked.get(id)
             );
         }
 
-        // Pending approval on provider propagates PendingApproval transitively.
+        // Unapproved permissions do not block activation in sandbox-first mode.
         s_provider.disabled = false;
         let m_provider_risky = m_provider
             .clone()
@@ -1134,29 +1100,28 @@ mod tests {
                 }),
             ))
             .unwrap();
-        let pending_plan = compute_dependency_plan(&[
-            (&s_meta, Some(&m_meta)),
+        let sandbox_plan = compute_dependency_plan(&[
             (&s_peer, Some(&m_peer)),
             (&s_agent, Some(&m_agent)),
             (&s_provider, Some(&m_provider_risky)),
         ]);
-        assert!(pending_plan.active_ids.is_empty());
+        assert!(
+            sandbox_plan.blocked.is_empty(),
+            "unapproved permissions must not block module or dependency activation: {:?}",
+            sandbox_plan.blocked
+        );
         for id in [
+            "ghcr.io/acme/provider",
             "ghcr.io/acme/agent",
             "ghcr.io/acme/peer",
-            "ghcr.io/acme/meta",
         ] {
             assert!(
-                matches!(
-                    pending_plan.blocked.get(id),
-                    Some(DepBlockReason::PendingApproval(_))
-                ),
-                "expected PendingApproval for {id}, got {:?}",
-                pending_plan.blocked.get(id)
+                sandbox_plan.active_ids.contains(id),
+                "expected {id} active in sandbox without pre-approval"
             );
         }
 
-        // Schema mismatch hard-blocks consumer.
+        // Payload schema mismatch warns without hard-blocking consumer.
         let m_bad_agent = ModuleManifest::new("ghcr.io/acme/agent")
             .with_version("0.1.2-dev.4")
             .with_wasm("agent.wasm")
@@ -1313,35 +1278,35 @@ mod tests {
         ]);
         assert!(matches!(
             mode_plan.blocked.get("ghcr.io/acme/agent"),
-            Some(DepBlockReason::Hard(msg)) if msg.contains("incompatible mode")
+            Some(msg) if msg.contains("incompatible mode")
         ));
 
-        // Required dependency cycle A <-> B hard-blocks both modules.
+        // Required AsyncAPI dependency cycle A <-> B hard-blocks both modules.
         let s_a = ModuleState::new("ghcr.io/acme/cyc-a", "0.1.0");
         let s_b = ModuleState::new("ghcr.io/acme/cyc-b", "0.1.0");
         let m_a = ModuleManifest::new("ghcr.io/acme/cyc-a")
             .with_version("0.1.0")
-            .with_package(PackageDependency {
-                package: "ghcr.io/acme/cyc-b".into(),
-                version: Some("0.1.0".into()),
-                optional: false,
-            });
+            .with_wasm("a.wasm")
+            .with_asyncapi(
+                serde_json::from_value(rpc_asyncapi(Some("cyc-a/rpc"), &["cyc-b/rpc"])).unwrap(),
+            )
+            .unwrap();
         let m_b = ModuleManifest::new("ghcr.io/acme/cyc-b")
             .with_version("0.1.0")
-            .with_package(PackageDependency {
-                package: "ghcr.io/acme/cyc-a".into(),
-                version: Some("0.1.0".into()),
-                optional: false,
-            });
+            .with_wasm("b.wasm")
+            .with_asyncapi(
+                serde_json::from_value(rpc_asyncapi(Some("cyc-b/rpc"), &["cyc-a/rpc"])).unwrap(),
+            )
+            .unwrap();
         let cycle_plan = compute_dependency_plan(&[(&s_a, Some(&m_a)), (&s_b, Some(&m_b))]);
         assert!(cycle_plan.active_ids.is_empty());
         for id in ["ghcr.io/acme/cyc-a", "ghcr.io/acme/cyc-b"] {
             assert!(
                 matches!(
                     cycle_plan.blocked.get(id),
-                    Some(DepBlockReason::Hard(msg)) if msg.contains("circular")
+                    Some(msg) if msg.contains("circular")
                 ),
-                "expected circular Hard block for {id}, got {:?}",
+                "expected circular block for {id}, got {:?}",
                 cycle_plan.blocked.get(id)
             );
         }
@@ -1375,31 +1340,31 @@ mod tests {
         std::fs::create_dir_all(&pkg_dir).unwrap();
 
         // Alphabetical order would unmount `a-base` before `z-top`; reverse topo must unmount `z-top` -> `m-mid` -> `a-base`.
-        write_meta_oci_layout(
+        write_wasm_oci_layout(
             &pkg_dir.join("a-base.oci"),
             json!({
                 "id": "ghcr.io/acme/a-base",
                 "version": "0.1.0",
                 "protocol": PROTOCOL_VERSION,
-                "packages": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }]
+                "asyncapi": rpc_asyncapi(Some("acme/base/rpc"), &[])
             }),
         );
-        write_meta_oci_layout(
+        write_wasm_oci_layout(
             &pkg_dir.join("m-mid.oci"),
             json!({
                 "id": "ghcr.io/acme/m-mid",
                 "version": "0.1.0",
                 "protocol": PROTOCOL_VERSION,
-                "packages": [{ "package": "ghcr.io/acme/a-base", "version": "0.1.0" }]
+                "asyncapi": rpc_asyncapi(Some("acme/mid/rpc"), &["acme/base/rpc"])
             }),
         );
-        write_meta_oci_layout(
+        write_wasm_oci_layout(
             &pkg_dir.join("z-top.oci"),
             json!({
                 "id": "ghcr.io/acme/z-top",
                 "version": "0.1.0",
                 "protocol": PROTOCOL_VERSION,
-                "packages": [{ "package": "ghcr.io/acme/m-mid", "version": "0.1.0" }]
+                "asyncapi": rpc_asyncapi(None, &["acme/mid/rpc"])
             }),
         );
 
@@ -1415,6 +1380,7 @@ mod tests {
             "ghcr.io/acme/m-mid",
             "ghcr.io/acme/z-top",
         ] {
+            let _ = orch.bus().unmount(id).await;
             orch.mount(Arc::new(RecordingModule {
                 id: id.into(),
                 unmounted: Arc::clone(&unmounted),
@@ -1448,6 +1414,7 @@ mod tests {
             "ghcr.io/acme/m-mid",
             "ghcr.io/acme/z-top",
         ] {
+            let _ = orch.bus().unmount(id).await;
             orch.mount(Arc::new(RecordingModule {
                 id: id.into(),
                 unmounted: Arc::clone(&unmounted),
@@ -1470,140 +1437,107 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn installs_transitive_dependencies_as_non_explicit_and_promotes_on_direct_install() {
+    async fn installs_transitive_diamond_dependencies_in_waves_and_promotes_on_direct_install() {
         let tmp = tempfile::tempdir().unwrap();
         let pkg_dir = tmp.path().join("packages");
         let home = tmp.path().join("home");
         std::fs::create_dir_all(&pkg_dir).unwrap();
 
-        write_meta_oci_layout(
-            &pkg_dir.join("mod-c.oci"),
+        write_wasm_oci_layout(
+            &pkg_dir.join("mod-shared.oci"),
             json!({
-                "id": "ghcr.io/acme/mod-c",
+                "id": "ghcr.io/acme/mod-shared",
                 "version": "0.1.2-dev.4",
                 "protocol": PROTOCOL_VERSION,
-                "packages": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }]
+                "asyncapi": rpc_asyncapi(Some("acme/shared/rpc"), &[])
             }),
         );
-        write_meta_oci_layout(
-            &pkg_dir.join("mod-b.oci"),
+        write_wasm_oci_layout(
+            &pkg_dir.join("mod-left.oci"),
             json!({
-                "id": "ghcr.io/acme/mod-b",
+                "id": "ghcr.io/acme/mod-left",
                 "version": "0.1.2-dev.4",
                 "protocol": PROTOCOL_VERSION,
-                "packages": [
-                    { "package": "ghcr.io/acme/mod-c", "version": "0.1.0" }
-                ]
+                "asyncapi": rpc_asyncapi(Some("acme/left/rpc"), &["acme/shared/rpc"])
             }),
         );
-        write_meta_oci_layout(
-            &pkg_dir.join("mod-a.oci"),
+        write_wasm_oci_layout(
+            &pkg_dir.join("mod-right.oci"),
             json!({
-                "id": "ghcr.io/acme/mod-a",
+                "id": "ghcr.io/acme/mod-right",
                 "version": "0.1.2-dev.4",
                 "protocol": PROTOCOL_VERSION,
-                "packages": [
-                    { "package": "ghcr.io/acme/mod-b", "version": "0.1.0" }
-                ]
+                "asyncapi": rpc_asyncapi(Some("acme/right/rpc"), &["acme/shared/rpc"])
+            }),
+        );
+        write_wasm_oci_layout(
+            &pkg_dir.join("mod-root.oci"),
+            json!({
+                "id": "ghcr.io/acme/mod-root",
+                "version": "0.1.2-dev.4",
+                "protocol": PROTOCOL_VERSION,
+                "asyncapi": rpc_asyncapi(None, &["acme/left/rpc", "acme/right/rpc"])
             }),
         );
 
         let (orch, loader) = setup_loader(&home);
         let report = loader
-            .install_oci_layout(&orch.bus(), &pkg_dir.join("mod-a.oci"), &[])
+            .install_oci_layout(&orch.bus(), &pkg_dir.join("mod-root.oci"), &[])
             .await
-            .expect("install mod-a");
+            .expect("install diamond root");
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
         assert!(report.enabled);
 
         let views = loader.list_views().expect("list views");
         let view_of = |id: &str| views.iter().find(|v| v.id == id).expect(id);
-        assert!(view_of("ghcr.io/acme/mod-a").explicit);
-        assert!(!view_of("ghcr.io/acme/mod-b").explicit);
-        assert!(!view_of("ghcr.io/acme/mod-c").explicit);
+        assert!(view_of("ghcr.io/acme/mod-root").explicit);
+        assert!(!view_of("ghcr.io/acme/mod-left").explicit);
+        assert!(!view_of("ghcr.io/acme/mod-right").explicit);
+        assert!(!view_of("ghcr.io/acme/mod-shared").explicit);
 
-        // Explicitly installing mod-b promotes it to explicit: true while mod-c stays explicit: false.
+        // Explicitly installing mod-left promotes it to explicit: true while mod-shared stays explicit: false.
         loader
-            .install_oci_layout(&orch.bus(), &pkg_dir.join("mod-b.oci"), &[])
+            .install_oci_layout(&orch.bus(), &pkg_dir.join("mod-left.oci"), &[])
             .await
-            .expect("promote mod-b");
+            .expect("promote mod-left");
         let views = loader.list_views().expect("list views after promotion");
         let view_of = |id: &str| views.iter().find(|v| v.id == id).expect(id);
-        assert!(view_of("ghcr.io/acme/mod-b").explicit);
-        assert!(!view_of("ghcr.io/acme/mod-c").explicit);
+        assert!(view_of("ghcr.io/acme/mod-left").explicit);
+        assert!(!view_of("ghcr.io/acme/mod-shared").explicit);
     }
 
     #[tokio::test]
-    async fn warns_on_incompatible_semver_and_handles_cyclic_package_dependencies() {
+    async fn handles_cyclic_asyncapi_dependencies_cleanly() {
         let tmp = tempfile::tempdir().unwrap();
         let pkg_dir = tmp.path().join("packages");
         let home = tmp.path().join("home");
         std::fs::create_dir_all(&pkg_dir).unwrap();
 
-        write_meta_oci_layout(
-            &pkg_dir.join("mod-b.oci"),
-            json!({
-                "id": "ghcr.io/acme/mod-b",
-                "version": "0.2.0",
-                "protocol": PROTOCOL_VERSION,
-                "packages": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }]
-            }),
-        );
-        write_meta_oci_layout(
-            &pkg_dir.join("mod-a.oci"),
-            json!({
-                "id": "ghcr.io/acme/mod-a",
-                "version": "0.1.0",
-                "protocol": PROTOCOL_VERSION,
-                "packages": [
-                    { "package": "ghcr.io/acme/mod-b", "version": "0.1.0" }
-                ]
-            }),
-        );
-
-        let (orch, loader) = setup_loader(&home);
-        loader
-            .install_oci_layout(&orch.bus(), &pkg_dir.join("mod-b.oci"), &[])
-            .await
-            .expect("install mod-b 0.2.0");
-        let report = loader
-            .install_oci_layout(&orch.bus(), &pkg_dir.join("mod-a.oci"), &[])
-            .await
-            .expect("install mod-a");
-        assert!(
-            report
-                .warnings
-                .iter()
-                .any(|w| w.contains("incompatible dependency")),
-            "{:?}",
-            report.warnings
-        );
-        assert!(!report.enabled);
-
-        // Cyclic package dependency A2 <-> B2 terminates cleanly.
-        write_meta_oci_layout(
+        write_wasm_oci_layout(
             &pkg_dir.join("cyc-a.oci"),
             json!({
                 "id": "ghcr.io/acme/cyc-a",
                 "version": "0.1.0",
                 "protocol": PROTOCOL_VERSION,
-                "packages": [{ "package": "ghcr.io/acme/cyc-b" }]
+                "asyncapi": rpc_asyncapi(Some("cyc-a/rpc"), &["cyc-b/rpc"])
             }),
         );
-        write_meta_oci_layout(
+        write_wasm_oci_layout(
             &pkg_dir.join("cyc-b.oci"),
             json!({
                 "id": "ghcr.io/acme/cyc-b",
                 "version": "0.1.0",
                 "protocol": PROTOCOL_VERSION,
-                "packages": [{ "package": "ghcr.io/acme/cyc-a" }]
+                "asyncapi": rpc_asyncapi(Some("cyc-b/rpc"), &["cyc-a/rpc"])
             }),
         );
+        let (orch, loader) = setup_loader(&home);
         let cyc_report = loader
             .install_oci_layout(&orch.bus(), &pkg_dir.join("cyc-a.oci"), &[])
             .await
             .expect("install cyc-a");
         assert!(cyc_report.warnings.is_empty(), "{:?}", cyc_report.warnings);
+        assert!(!cyc_report.enabled);
         let views = loader.list_views().expect("views after cycle");
         assert!(
             views
@@ -1622,27 +1556,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn meta_package_waits_for_pending_dependency_and_activates_upon_approval() {
+    async fn consumer_activates_in_sandbox_with_unapproved_dependency_and_persists_grants() {
         let tmp = tempfile::tempdir().unwrap();
         let pkg_dir = tmp.path().join("packages");
         let home = tmp.path().join("home");
         std::fs::create_dir_all(&pkg_dir).unwrap();
 
-        write_meta_oci_layout(
+        write_wasm_oci_layout(
             &pkg_dir.join("ride-std-ext-dispatch.oci"),
             json!({
                 "id": "ghcr.io/sheason2019/ride-std-ext-dispatch",
                 "version": "0.1.2",
                 "protocol": PROTOCOL_VERSION,
-                "packages": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }],
                 "asyncapi": {
                     "asyncapi": "3.0.0",
                     "info": { "title": "dispatch", "version": "0.1.2" },
                     "channels": {
+                        "api": { "address": "dispatch/api", "x-default-permissions": "allow" },
                         "fs": { "address": "kernel/host/fs" },
                         "exec": { "address": "kernel/host/exec" }
                     },
                     "operations": {
+                        "serveApi": {
+                            "action": "receive",
+                            "channel": { "$ref": "#/channels/api" },
+                            "x-mode": "request"
+                        },
                         "useFs": {
                             "action": "send",
                             "channel": { "$ref": "#/channels/fs" },
@@ -1657,51 +1596,46 @@ mod tests {
                 }
             }),
         );
-        write_meta_oci_layout(
-            &pkg_dir.join("ride-std-ext.oci"),
+        write_wasm_oci_layout(
+            &pkg_dir.join("consumer.oci"),
             json!({
-                "id": "ghcr.io/sheason2019/ride-std-ext",
+                "id": "ghcr.io/sheason2019/consumer",
                 "version": "0.1.2",
                 "protocol": PROTOCOL_VERSION,
-                "packages": [
-                    { "package": "ghcr.io/sheason2019/ride-std-ext-dispatch", "version": "0.1.0" }
-                ]
+                "asyncapi": rpc_asyncapi(None, &["dispatch/api"])
             }),
         );
 
         let (orch, loader) = setup_loader(&home);
         let report = loader
-            .install_oci_layout(&orch.bus(), &pkg_dir.join("ride-std-ext.oci"), &[])
+            .install_oci_layout(&orch.bus(), &pkg_dir.join("consumer.oci"), &[])
             .await
-            .expect("install meta-package");
+            .expect("install consumer");
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
-        assert!(!report.enabled);
-        assert!(report.pending.is_empty());
+        assert!(report.enabled);
 
         let views = loader.list_views().expect("views");
-        let meta = views
+        let consumer = views
             .iter()
-            .find(|v| v.id == "ghcr.io/sheason2019/ride-std-ext")
+            .find(|v| v.id == "ghcr.io/sheason2019/consumer")
             .unwrap();
-        assert!(meta.explicit);
-        assert!(!meta.enabled);
-        assert!(meta.last_error.is_none());
+        assert!(consumer.explicit);
+        assert!(consumer.enabled);
+        assert!(consumer.last_error.is_none());
 
         let dep = views
             .iter()
             .find(|v| v.id == "ghcr.io/sheason2019/ride-std-ext-dispatch")
             .unwrap();
         assert!(!dep.explicit);
-        assert!(!dep.enabled);
-        assert_eq!(
-            dep.pending_permissions,
-            vec![
-                crate::permissions::VIRTUAL_HOST_EXEC.to_string(),
-                crate::permissions::VIRTUAL_HOST_FS.to_string()
-            ]
+        assert!(dep.enabled);
+        assert!(
+            dep.required_permissions
+                .iter()
+                .all(|g| g.decision.is_none())
         );
 
-        // Approving the dependency automatically activates both the dependency and the meta-package.
+        // Granting permissions later keeps both modules active and persists Allow.
         loader
             .set_enabled(
                 &orch.bus(),
@@ -1713,61 +1647,62 @@ mod tests {
                 ],
             )
             .await
-            .expect("approve dispatch");
-        let views_after = loader.list_views().expect("views after approve");
+            .expect("grant dispatch permissions");
+        let views_after = loader.list_views().expect("views after grant");
+        let dep_after = views_after
+            .iter()
+            .find(|v| v.id == "ghcr.io/sheason2019/ride-std-ext-dispatch")
+            .unwrap();
+        assert!(dep_after.enabled);
         assert!(
-            views_after
+            dep_after
+                .required_permissions
                 .iter()
-                .find(|v| v.id == "ghcr.io/sheason2019/ride-std-ext")
-                .unwrap()
-                .enabled
+                .all(|g| { g.decision == Some(crate::permissions::PermissionDecision::Allow) })
         );
     }
 
     #[tokio::test]
-    async fn prunes_unreachable_non_explicit_dependencies_on_meta_upgrade_and_remove() {
+    async fn prunes_unreachable_non_explicit_dependencies_on_upgrade_and_remove() {
         let tmp = tempfile::tempdir().unwrap();
         let pkg_dir = tmp.path().join("packages");
         let home = tmp.path().join("home");
         std::fs::create_dir_all(&pkg_dir).unwrap();
 
-        write_meta_oci_layout(
+        write_wasm_oci_layout(
             &pkg_dir.join("mod-kept.oci"),
             json!({
                 "id": "ghcr.io/acme/mod-kept",
                 "version": "0.1.0",
                 "protocol": PROTOCOL_VERSION,
-                "packages": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }]
+                "asyncapi": rpc_asyncapi(Some("acme/kept/rpc"), &[])
             }),
         );
-        write_meta_oci_layout(
+        write_wasm_oci_layout(
             &pkg_dir.join("mod-dropped.oci"),
             json!({
                 "id": "ghcr.io/acme/mod-dropped",
                 "version": "0.1.0",
                 "protocol": PROTOCOL_VERSION,
-                "packages": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }]
+                "asyncapi": rpc_asyncapi(Some("acme/dropped/rpc"), &[])
             }),
         );
-        write_meta_oci_layout(
+        write_wasm_oci_layout(
             &pkg_dir.join("mod-standalone.oci"),
             json!({
                 "id": "ghcr.io/acme/mod-standalone",
                 "version": "0.1.0",
                 "protocol": PROTOCOL_VERSION,
-                "packages": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }]
+                "asyncapi": rpc_asyncapi(Some("acme/standalone/rpc"), &[])
             }),
         );
-        write_meta_oci_layout(
-            &pkg_dir.join("meta.oci"),
+        write_wasm_oci_layout(
+            &pkg_dir.join("consumer.oci"),
             json!({
-                "id": "ghcr.io/acme/meta",
+                "id": "ghcr.io/acme/consumer",
                 "version": "0.1.0",
                 "protocol": PROTOCOL_VERSION,
-                "packages": [
-                    { "package": "ghcr.io/acme/mod-kept", "version": "0.1.0" },
-                    { "package": "ghcr.io/acme/mod-dropped", "version": "0.1.0" }
-                ]
+                "asyncapi": rpc_asyncapi(None, &["acme/kept/rpc", "acme/dropped/rpc"])
             }),
         );
 
@@ -1777,9 +1712,9 @@ mod tests {
             .await
             .expect("install standalone");
         loader
-            .install_oci_layout(&orch.bus(), &pkg_dir.join("meta.oci"), &[])
+            .install_oci_layout(&orch.bus(), &pkg_dir.join("consumer.oci"), &[])
             .await
-            .expect("install meta v1");
+            .expect("install consumer v1");
 
         let ids = |views: &[crate::module::ModuleView]| -> Vec<String> {
             views.iter().map(|v| v.id.clone()).collect()
@@ -1788,59 +1723,52 @@ mod tests {
         assert_eq!(
             ids(&initial),
             vec![
-                "ghcr.io/acme/meta",
+                "ghcr.io/acme/consumer",
                 "ghcr.io/acme/mod-dropped",
                 "ghcr.io/acme/mod-kept",
                 "ghcr.io/acme/mod-standalone",
             ]
         );
 
-        // Upgrade meta-package to drop `mod-dropped`.
-        write_meta_oci_layout(
-            &pkg_dir.join("meta.oci"),
+        // Upgrade consumer to drop `acme/dropped/rpc`.
+        write_wasm_oci_layout(
+            &pkg_dir.join("consumer.oci"),
             json!({
-                "id": "ghcr.io/acme/meta",
+                "id": "ghcr.io/acme/consumer",
                 "version": "0.2.0",
                 "protocol": PROTOCOL_VERSION,
-                "packages": [
-                    { "package": "ghcr.io/acme/mod-kept", "version": "0.1.0" }
-                ]
+                "asyncapi": rpc_asyncapi(None, &["acme/kept/rpc"])
             }),
         );
         loader
-            .install_oci_layout(&orch.bus(), &pkg_dir.join("meta.oci"), &[])
+            .install_oci_layout(&orch.bus(), &pkg_dir.join("consumer.oci"), &[])
             .await
-            .expect("upgrade meta v2");
+            .expect("upgrade consumer v2");
 
         let after_upgrade = loader.list_views().unwrap();
         assert_eq!(
             ids(&after_upgrade),
             vec![
-                "ghcr.io/acme/meta",
+                "ghcr.io/acme/consumer",
                 "ghcr.io/acme/mod-kept",
                 "ghcr.io/acme/mod-standalone",
             ]
         );
 
-        // Removing meta-package prunes `mod-kept` (`explicit: false`), keeps `mod-standalone` (`explicit: true`).
+        // Removing consumer prunes `mod-kept` (`explicit: false`), keeps `mod-standalone` (`explicit: true`).
         loader
-            .remove(&orch.bus(), "ghcr.io/acme/meta", false)
+            .remove(&orch.bus(), "ghcr.io/acme/consumer", false)
             .await
-            .expect("remove meta");
+            .expect("remove consumer");
         let after_remove = loader.list_views().unwrap();
         assert_eq!(ids(&after_remove), vec!["ghcr.io/acme/mod-standalone"]);
     }
 
     #[test]
-    fn all_eleven_real_ride_std_manifests_parse_have_no_authority_conflicts_and_order_topologically()
-     {
+    fn all_ten_real_ride_std_manifests_parse_have_no_authority_conflicts_and_order_topologically() {
         use crate::asyncapi::OperationMode;
         use crate::wasm::bus::patterns_overlap;
         let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let meta_paths = [
-            "crates/ride-std/module.json",
-            "crates/ride-std-ext/module.json",
-        ];
         let wasm_paths = [
             "crates/ride-std/ride-std-provider/module.json",
             "crates/ride-std/ride-std-agent/module.json",
@@ -1854,19 +1782,6 @@ mod tests {
             "crates/ride-std-ext/ride-std-ext-foundry/module.json",
         ];
 
-        for rel in meta_paths {
-            let raw = std::fs::read_to_string(repo_root.join(rel))
-                .unwrap_or_else(|e| panic!("read {rel}: {e}"));
-            let m = ModuleManifest::parse(&raw).unwrap_or_else(|e| panic!("parse {rel}: {e}"));
-            assert!(m.is_meta_package(), "{rel} must be a meta-package");
-            let expected = if rel.contains("ride-std-ext") { 6 } else { 4 };
-            assert_eq!(
-                m.packages.len(),
-                expected,
-                "{rel} must list {expected} packages"
-            );
-        }
-
         let mut parsed = Vec::with_capacity(wasm_paths.len());
         let mut states = Vec::with_capacity(wasm_paths.len());
         for rel in wasm_paths {
@@ -1878,12 +1793,17 @@ mod tests {
                 m.compiled_asyncapi().is_some(),
                 "{rel} must have compiled AsyncAPI 3.0 spec"
             );
+            let desc_warnings = m.permission_description_warnings();
+            assert!(
+                desc_warnings.is_empty(),
+                "{rel} must document every authority channel and external permission: {desc_warnings:?}"
+            );
             let st = ModuleState::new(&m.id, &m.version);
             parsed.push(m);
             states.push(st);
         }
 
-        // Verify zero overlapping Request / RequestStream authorities across all 9 WASM modules.
+        // Verify zero overlapping Request / RequestStream authorities across all 10 WASM modules.
         for i in 0..parsed.len() {
             let a_spec = parsed[i].compiled_asyncapi().unwrap();
             for j in (i + 1)..parsed.len() {
@@ -1920,33 +1840,10 @@ mod tests {
             .zip(parsed.iter())
             .map(|(s, m)| (s, Some(m)))
             .collect();
-        let unapproved_plan = compute_dependency_plan(&entries);
-        for (id, reason) in &unapproved_plan.blocked {
-            assert!(
-                !matches!(reason, DepBlockReason::Hard(_)),
-                "module `{id}` has unexpected hard block: {reason:?}"
-            );
-        }
-
-        let mut all_defs = builtin_kernel_definitions();
-        for m in &parsed {
-            all_defs.extend(module_defined_permissions(m));
-        }
-        for (st, m) in states.iter_mut().zip(parsed.iter()) {
-            for perm in module_pending_permissions(m, st, &all_defs) {
-                st.permission_grants
-                    .insert(perm, crate::permissions::PermissionDecision::Allow);
-            }
-        }
-        let approved_entries: Vec<(&ModuleState, Option<&ModuleManifest>)> = states
-            .iter()
-            .zip(parsed.iter())
-            .map(|(s, m)| (s, Some(m)))
-            .collect();
-        let plan = compute_dependency_plan(&approved_entries);
+        let plan = compute_dependency_plan(&entries);
         assert!(
             plan.blocked.is_empty(),
-            "no real ride-std/ride-std-ext module should be blocked after approval: {:?}",
+            "no real ride-std/ride-std-ext module should be blocked without pre-approval: {:?}",
             plan.blocked
         );
         assert!(
@@ -1957,7 +1854,7 @@ mod tests {
         assert_eq!(
             plan.active_ids.len(),
             wasm_paths.len(),
-            "all 9 WASM modules should activate after approval: {:?}",
+            "all 10 WASM modules should activate immediately in sandbox: {:?}",
             plan.active_ids
         );
         let pos = |id: &str| {

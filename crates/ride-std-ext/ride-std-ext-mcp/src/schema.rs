@@ -266,6 +266,11 @@ pub(crate) async fn handle_apply(d: &Delivery) -> Result<Vec<u8>, String> {
                     .map_err(|err| err.to_string());
             }
             config::save(&servers).await?;
+            if servers.values().any(|s| {
+                s.enabled && matches!(s.transport, crate::config::McpTransport::Stdio { .. })
+            }) {
+                let _ = crate::query_permission(crate::HOST_EXEC_PERMISSION, "ensure", true).await;
+            }
             json!({ "ok": true, "issues": [], "value": mask_servers(&servers) })
         }
     };

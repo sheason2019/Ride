@@ -63,14 +63,13 @@
 :root {
   --ride-titlebar-strip: #c3cce0;
   --ride-titlebar-strip-unfocused: #d0d7e7;
-  --ride-titlebar-border: rgb(15 23 42 / 0.13);
-  --ride-winui-sheet-base: transparent;
+  --ride-titlebar-border: rgb(15 23 42 / 0.14);
 }
 
-:root[data-native-vibrancy="true"] {
-  --ride-titlebar-strip: rgb(186 196 216 / 0.92);
-  --ride-titlebar-strip-unfocused: rgb(203 211 227 / 0.94);
-  --ride-winui-sheet-base: rgb(250 252 255 / 0.92);
+:root[data-native-vibrancy="true"]:not([data-fullscreen="true"]) {
+  --ride-titlebar-strip: rgb(138 154 184 / 0.50);
+  --ride-titlebar-strip-unfocused: rgb(162 176 202 / 0.42);
+  --ride-titlebar-border: rgb(15 23 42 / 0.16);
 }
 
 :root.dark,
@@ -78,14 +77,13 @@
   --ride-titlebar-strip: #282f40;
   --ride-titlebar-strip-unfocused: #1f2534;
   --ride-titlebar-border: rgb(255 255 255 / 0.11);
-  --ride-winui-sheet-base: transparent;
 }
 
-:root[data-native-vibrancy="true"].dark,
-:root[data-native-vibrancy="true"][data-theme="dark"] {
-  --ride-titlebar-strip: rgb(43 50 68 / 0.94);
-  --ride-titlebar-strip-unfocused: rgb(32 38 52 / 0.95);
-  --ride-winui-sheet-base: rgb(10 13 20 / 0.92);
+:root[data-native-vibrancy="true"]:not([data-fullscreen="true"]).dark,
+:root[data-native-vibrancy="true"]:not([data-fullscreen="true"])[data-theme="dark"] {
+  --ride-titlebar-strip: rgb(64 76 104 / 0.56);
+  --ride-titlebar-strip-unfocused: rgb(46 56 78 / 0.46);
+  --ride-titlebar-border: rgb(255 255 255 / 0.14);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -94,13 +92,12 @@
     --ride-titlebar-strip: #282f40;
     --ride-titlebar-strip-unfocused: #1f2534;
     --ride-titlebar-border: rgb(255 255 255 / 0.11);
-    --ride-winui-sheet-base: transparent;
   }
 
-  :root[data-native-vibrancy="true"][data-theme="system"],
-  :root[data-native-vibrancy="true"]:not([data-theme]) {
-    --ride-titlebar-strip: rgb(43 50 68 / 0.94);
-    --ride-titlebar-strip-unfocused: rgb(32 38 52 / 0.95);
-    --ride-winui-sheet-base: rgb(10 13 20 / 0.92);
+  :root[data-native-vibrancy="true"]:not([data-fullscreen="true"])[data-theme="system"],
+  :root[data-native-vibrancy="true"]:not([data-fullscreen="true"]):not([data-theme]) {
+    --ride-titlebar-strip: rgb(64 76 104 / 0.56);
+    --ride-titlebar-strip-unfocused: rgb(46 56 78 / 0.46);
+    --ride-titlebar-border: rgb(255 255 255 / 0.14);
   }
 }

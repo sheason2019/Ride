@@ -23,6 +23,7 @@ function applyRideStdTheme(snapshot: RideThemeSnapshot): void {
   if (!root) return;
   root.setAttribute('data-theme', snapshot.mode);
   root.classList.toggle('dark', snapshot.mode === 'dark');
+  root.style.colorScheme = snapshot.mode;
   if (snapshot.nativeVibrancy) {
     root.dataset.nativeVibrancy = 'true';
   } else {
@@ -94,6 +95,10 @@ export async function mountRideModule(
 
   const rootEl = document.getElementById('root');
   if (!rootEl) return;
+  // Embedded sub-apps stay transparent by default to inherit the shell's
+  // frosted-glass canvas; only paint a standalone ambient canvas when opened
+  // directly outside the Ride shell iframe.
+  const isStandalone = typeof window !== 'undefined' && window.self === window.top;
 
   createRoot(rootEl).render(
     <StrictMode>
@@ -101,7 +106,7 @@ export async function mountRideModule(
         <TooltipProvider>
           <ToastProvider>
             <div className="relative flex h-full w-full flex-col overflow-hidden text-foreground">
-              <div aria-hidden="true" className="ride-ambient-canvas" />
+              {isStandalone && <div aria-hidden="true" className="ride-ambient-canvas" />}
               {render(sdk)}
             </div>
           </ToastProvider>

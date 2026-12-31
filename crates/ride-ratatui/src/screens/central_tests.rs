@@ -8,6 +8,7 @@ use ride_kernel::module::{ModuleSource, ModuleView};
 use ride_kernel::{CentralEntry, ConnectionState, ModuleSyncState};
 use unicode_width::UnicodeWidthStr;
 
+use super::central::ModuleDetailFocus;
 use super::{CentralAction, CentralProbeStatus, CentralScreen, CentralSubView, DetailZone};
 use crate::engine::{SurfaceTheme, ThemeBrightness, apply_backdrop_scrim, paint_card_shadow};
 
@@ -19,7 +20,7 @@ pub(super) fn ch(c: char) -> KeyEvent {
     KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
 }
 
-pub(super) fn buf_to_text(buf: &Buffer) -> String {
+pub(crate) fn buf_to_text(buf: &Buffer) -> String {
     let mut out = String::new();
     for y in 0..buf.area.height {
         let mut x = 0u16;
@@ -92,11 +93,8 @@ fn base_module_view(id: &str, version: &str) -> ModuleView {
         enabled: true,
         disabled: false,
         explicit: true,
-        is_meta: false,
-        dependencies: vec![],
         defined_permissions: vec![],
         required_permissions: vec![],
-        pending_permissions: vec![],
         has_wasm: true,
         has_assets: false,
         essential: false,
@@ -112,7 +110,6 @@ pub(super) fn sample_modules() -> Vec<ModuleView> {
     vec![
         ModuleView {
             enabled: false,
-            pending_permissions: vec!["kernel/host/fs".to_string(), "kernel/host/exec".to_string()],
             source: ModuleSource::Oci {
                 reference: "ghcr.io/acme/tool-runner:1.2.0".to_string(),
                 digest: format!("sha256:{}", &"9f84a123bcdef01234567890".repeat(3)[..64]),
@@ -324,31 +321,12 @@ fn page2_dual_zones_expanded_module_card_filter_and_modals() {
         mod_text.contains("missing kernel/host/exec permission"),
         "{mod_text}"
     );
-    assert!(mod_text.contains("p 审批权限"), "{mod_text}");
+    assert!(mod_text.contains("Space 启用"), "{mod_text}");
     assert!(mod_text.contains("x 卸载模块"), "{mod_text}");
-
-    screen.handle_key(ch('p'), true);
-    let approve_view = buf_to_text(&render_with_theme(&screen, 100, 32, &theme));
-    assert_no_box_borders(&approve_view, "approve modal");
-    assert!(
-        approve_view.contains("权限审批 · ghcr.io/acme/tool-runner"),
-        "{approve_view}"
-    );
-    assert!(
-        approve_view.contains("[✓] kernel/host/fs"),
-        "{approve_view}"
-    );
-    screen.handle_key(ch('a'), true);
-    screen.handle_key(key(KeyCode::Enter), true);
-    let err_view = buf_to_text(&render_with_theme(&screen, 100, 32, &theme));
-    assert!(err_view.contains("请至少勾选一项权限"), "{err_view}");
-    screen.handle_key(ch('a'), true);
+    assert!(!mod_text.contains("p 审批权限"), "{mod_text}");
     assert_eq!(
-        screen.handle_key(key(KeyCode::Enter), true),
-        CentralAction::Enable {
-            module: "ghcr.io/acme/tool-runner".to_string(),
-            approve: vec!["kernel/host/fs".to_string(), "kernel/host/exec".to_string()],
-        }
+        screen.handle_key(ch(' '), true),
+        CentralAction::Enable("ghcr.io/acme/tool-runner".to_string())
     );
 
     screen.finish_ok("ok");
@@ -591,59 +569,109 @@ fn enabled_module_with_last_error_renders_error_badge_instead_of_enabled() {
     assert!(!text.contains("已启用"), "must not show enabled:\n{text}");
 }
 
+fn host_perm_grant(
+    permission: &str,
+    description: &str,
+    decision: Option<ride_kernel::PermissionDecision>,
+) -> ride_kernel::PermissionGrantView {
+    ride_kernel::PermissionGrantView {
+        permission: permission.into(),
+        provider: "host/kernel".into(),
+        description: description.into(),
+        reason: String::new(),
+        default_permission: ride_kernel::DefaultPermission::Approve,
+        in_allow_list: false,
+        optional: false,
+        decision,
+    }
+}
+
 #[test]
-fn approve_modal_allows_selecting_subset_of_permissions_and_inspect_approves_inline() {
+fn open_module_detail_focuses_target_permission_and_all_perms_are_ternary() {
     let mut screen = CentralScreen::default();
     connect_local(&mut screen);
     screen.set_modules(vec![ModuleView {
-        enabled: false,
-        pending_permissions: vec!["kernel/host/fs".to_string(), "kernel/host/exec".to_string()],
+        required_permissions: vec![
+            host_perm_grant("kernel/host/fs", "Host FS", None),
+            host_perm_grant("kernel/host/exec", "Host Exec", None),
+        ],
         ..base_module_view("local/risky-mod", "1.0.0")
     }]);
-    screen.sub_view = super::central::CentralSubView::Detail;
-    screen.detail_zone = super::central::DetailZone::Modules;
 
-    // Enter Module Detail sub-page first (Page 2 forbids inline mutation).
+    screen.open_module_detail("local/risky-mod", Some("kernel/host/fs"));
+    assert_eq!(screen.sub_view(), CentralSubView::Module);
+    // Focused `kernel/host/fs` starts on `Allow` (choice 0) when opened via deep-link;
+    // pressing Enter grants `Allow`.
     assert_eq!(
         screen.handle_key(key(KeyCode::Enter), true),
-        CentralAction::None
-    );
-    assert_eq!(screen.sub_view(), CentralSubView::Module);
-
-    // Press `p` -> open approval modal and uncheck `kernel/host/exec` (2nd item).
-    assert_eq!(screen.handle_key(ch('p'), true), CentralAction::None);
-    assert_eq!(
-        screen.handle_key(key(KeyCode::Down), true),
-        CentralAction::None
-    );
-    assert_eq!(screen.handle_key(ch(' '), true), CentralAction::None);
-    let action = screen.handle_key(key(KeyCode::Enter), true);
-    match action {
-        CentralAction::Enable { module, approve } => {
-            assert_eq!(module, "local/risky-mod");
-            assert_eq!(approve, vec!["kernel/host/fs".to_string()]);
+        CentralAction::SetPermissionGrant {
+            module: "local/risky-mod".into(),
+            permission: "kernel/host/fs".into(),
+            decision: ride_kernel::PermissionDecision::Allow,
         }
-        other => panic!("expected selective Enable action, got {other:?}"),
-    }
-
-    // Back in Module Detail, pressing Enter on primary action approves all pending perms.
+    );
+    // Stepping right moves uniformly through Allow -> Ask -> Deny.
     screen.finish_ok("ok");
-    assert_eq!(screen.sub_view(), CentralSubView::Module);
     assert_eq!(
-        screen.handle_key(key(KeyCode::Enter), true),
+        screen.handle_key(key(KeyCode::Right), true),
         CentralAction::None
     );
-    let all_perms = screen.handle_key(key(KeyCode::Enter), true);
-    match all_perms {
-        CentralAction::Enable { module, approve } => {
-            assert_eq!(module, "local/risky-mod");
-            assert_eq!(
-                approve,
-                vec!["kernel/host/fs".to_string(), "kernel/host/exec".to_string()]
-            );
+    assert_eq!(
+        screen.handle_key(key(KeyCode::Right), true),
+        CentralAction::None
+    );
+    assert_eq!(
+        screen.handle_key(key(KeyCode::Enter), true),
+        CentralAction::SetPermissionGrant {
+            module: "local/risky-mod".into(),
+            permission: "kernel/host/fs".into(),
+            decision: ride_kernel::PermissionDecision::Deny,
         }
-        other => panic!("expected full Enable action, got {other:?}"),
-    }
+    );
+}
+
+#[test]
+fn open_module_detail_preserves_pending_focus_and_choice_across_async_refresh() {
+    let mut screen = CentralScreen::default();
+    connect_local(&mut screen);
+    screen.busy = Some("正在刷新…".into());
+    // Trigger deep-link BEFORE modules have loaded asynchronously.
+    screen.open_module_detail("local/late-mod", Some("kernel/host/exec"));
+    assert_eq!(screen.sub_view(), CentralSubView::Module);
+
+    let views = vec![ModuleView {
+        required_permissions: vec![
+            host_perm_grant("kernel/host/fs", "Host FS", None),
+            host_perm_grant(
+                "kernel/host/exec",
+                "Host Exec",
+                Some(ride_kernel::PermissionDecision::Deny),
+            ),
+        ],
+        ..base_module_view("local/late-mod", "1.0.0")
+    }];
+    // First async refresh arrives -> resolves pending focus to idx 1, choice 0 (Allow).
+    screen.set_modules(views.clone());
+    screen.finish_ok("已刷新");
+    assert_eq!(screen.sub_view(), CentralSubView::Module);
+    assert_eq!(
+        screen.module_focus,
+        ModuleDetailFocus::Permission { idx: 1, choice: 0 }
+    );
+    // Second async refresh must NOT clobber choice 0 back to Deny (2).
+    screen.set_modules(views);
+    assert_eq!(
+        screen.module_focus,
+        ModuleDetailFocus::Permission { idx: 1, choice: 0 }
+    );
+    assert_eq!(
+        screen.handle_key(key(KeyCode::Enter), true),
+        CentralAction::SetPermissionGrant {
+            module: "local/late-mod".into(),
+            permission: "kernel/host/exec".into(),
+            decision: ride_kernel::PermissionDecision::Allow,
+        }
+    );
 }
 
 #[test]

@@ -107,10 +107,66 @@ fn parse_input<T: DeserializeOwned>(name: &str, raw: &str) -> Result<T, String> 
 }
 
 fn resolve_host(cwd: Option<&Path>, raw: &str) -> Result<PathBuf, String> {
-    let fs_cwd = cwd.map(host_fs_path);
+    let default_cwd = default_home_dir();
+    let effective_cwd = cwd.or(default_cwd.as_deref());
+    let fs_cwd = effective_cwd.map(host_fs_path);
     let mapped = host_fs_path(Path::new(raw));
     tools_files::resolve(fs_cwd.as_deref(), &mapped.to_string_lossy())
         .map_err(|err| err.to_string())
+}
+
+fn default_home_dir() -> Option<PathBuf> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let home = crate::ride::kernel::sys::info().home_dir;
+        (!home.trim().is_empty()).then(|| PathBuf::from(home))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        None
+    }
+}
+
+async fn ensure_host_fs(tool_name: &str) -> Result<(), String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use crate::ride::kernel::bus::{self, RequestNode, RequestOptions};
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "permission": "kernel/host/fs",
+            "mode": "ensure",
+            "detail": format!("dispatch.{tool_name}"),
+            "guide": true,
+        }))
+        .map_err(|err| err.to_string())?;
+        let raw = bus::request(
+            "kernel/permissions/ensure".to_string(),
+            payload,
+            RequestOptions {
+                node: RequestNode::Local,
+                allow_draining: false,
+                target: None,
+                timeout_ms: Some(130_000),
+                trace_id: None,
+            },
+        )
+        .await?;
+        #[derive(Deserialize)]
+        struct EnsureResp {
+            granted: bool,
+            #[serde(default)]
+            settings_route: String,
+        }
+        let resp: EnsureResp = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+        if !resp.granted {
+            return Err(format!(
+                "缺少 `kernel/host/fs`（宿主机文件访问）权限，无法执行 `{tool_name}`。请在 Ride 宿主「扩展管理 → ride-std-ext-dispatch → 权限」中开启后重试（{}）。",
+                resp.settings_route
+            ));
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = tool_name;
+    Ok(())
 }
 
 pub async fn execute(
@@ -135,36 +191,62 @@ pub async fn execute(
             }
             Err(err) => Err(err),
         },
-        "read" => run_read(request.vision, cwd.as_deref(), &request.arguments_json),
-        "write" => parse_input::<WriteInput>("write", &request.arguments_json).and_then(|mut i| {
-            i.path = resolve_host(cwd.as_deref(), &i.path)?.display().to_string();
-            tools_files::write(&i)
-                .map_err(|e| e.to_string())
-                .and_then(json_answer)
-        }),
-        "edit" => parse_input::<EditInput>("edit", &request.arguments_json).and_then(|mut i| {
-            i.path = resolve_host(cwd.as_deref(), &i.path)?.display().to_string();
-            tools_files::edit(&i)
-                .map_err(|e| e.to_string())
-                .and_then(json_answer)
-        }),
-        "grep" => parse_input::<GrepInput>("grep", &request.arguments_json).and_then(|mut i| {
-            let root = i.path.as_deref().unwrap_or(".");
-            i.path = Some(resolve_host(cwd.as_deref(), root)?.display().to_string());
-            tools_files::grep(&i)
-                .map_err(|e| e.to_string())
-                .and_then(json_answer)
-        }),
-        "glob" => parse_input::<GlobInput>("glob", &request.arguments_json).and_then(|mut i| {
-            let root = i.path.as_deref().unwrap_or(".");
-            i.path = Some(resolve_host(cwd.as_deref(), root)?.display().to_string());
-            tools_files::glob(&i)
-                .map_err(|e| e.to_string())
-                .and_then(json_answer)
-        }),
-        "instructions" => parse_input::<InstructionsInput>("instructions", &request.arguments_json)
-            .and_then(|_| crate::instructions_host::render(cwd.as_deref()))
-            .map(text),
+        "read" => match ensure_host_fs("read").await {
+            Ok(()) => run_read(request.vision, cwd.as_deref(), &request.arguments_json),
+            Err(err) => Err(err),
+        },
+        "write" => match ensure_host_fs("write").await {
+            Ok(()) => {
+                parse_input::<WriteInput>("write", &request.arguments_json).and_then(|mut i| {
+                    i.path = resolve_host(cwd.as_deref(), &i.path)?.display().to_string();
+                    tools_files::write(&i)
+                        .map_err(|e| e.to_string())
+                        .and_then(json_answer)
+                })
+            }
+            Err(err) => Err(err),
+        },
+        "edit" => match ensure_host_fs("edit").await {
+            Ok(()) => {
+                parse_input::<EditInput>("edit", &request.arguments_json).and_then(|mut i| {
+                    i.path = resolve_host(cwd.as_deref(), &i.path)?.display().to_string();
+                    tools_files::edit(&i)
+                        .map_err(|e| e.to_string())
+                        .and_then(json_answer)
+                })
+            }
+            Err(err) => Err(err),
+        },
+        "grep" => match ensure_host_fs("grep").await {
+            Ok(()) => {
+                parse_input::<GrepInput>("grep", &request.arguments_json).and_then(|mut i| {
+                    let root = i.path.as_deref().unwrap_or(".");
+                    i.path = Some(resolve_host(cwd.as_deref(), root)?.display().to_string());
+                    tools_files::grep(&i)
+                        .map_err(|e| e.to_string())
+                        .and_then(json_answer)
+                })
+            }
+            Err(err) => Err(err),
+        },
+        "glob" => match ensure_host_fs("glob").await {
+            Ok(()) => {
+                parse_input::<GlobInput>("glob", &request.arguments_json).and_then(|mut i| {
+                    let root = i.path.as_deref().unwrap_or(".");
+                    i.path = Some(resolve_host(cwd.as_deref(), root)?.display().to_string());
+                    tools_files::glob(&i)
+                        .map_err(|e| e.to_string())
+                        .and_then(json_answer)
+                })
+            }
+            Err(err) => Err(err),
+        },
+        "instructions" => match ensure_host_fs("instructions").await {
+            Ok(()) => parse_input::<InstructionsInput>("instructions", &request.arguments_json)
+                .and_then(|_| crate::instructions_host::render(cwd.as_deref()))
+                .map(text),
+            Err(err) => Err(err),
+        },
         other => Err(format!("this machine has no tool `{other}`")),
     };
     crate::tool_types::answered(answer)

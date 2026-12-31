@@ -94,6 +94,7 @@
         },
         "x-mode": "publish",
         "x-locality": "local",
+        "description": "Track agent session activity to clear stale timestamp caches",
         "messages": [
           {
             "$ref": "#/channels/agentEventsBus/messages/event"
@@ -107,6 +108,7 @@
         },
         "x-mode": "gather",
         "x-locality": "local",
+        "description": "Inject current local time and timezone guidance into the agent system prompt",
         "reply": {
           "channel": {
             "$ref": "#/channels/agentExtInstruction"
@@ -125,6 +127,7 @@
         },
         "x-mode": "gather",
         "x-locality": "central",
+        "description": "Record timestamps on incoming user prompts",
         "messages": [
           {
             "$ref": "#/channels/agentExtPromptIngest/messages/request"
@@ -148,6 +151,7 @@
         },
         "x-mode": "gather",
         "x-locality": "local",
+        "description": "Record execution timestamps on tool results",
         "messages": [
           {
             "$ref": "#/channels/agentExtToolAnnotate/messages/request"
@@ -171,6 +175,7 @@
         },
         "x-mode": "gather",
         "x-locality": "local",
+        "description": "Record completion timestamps on assistant turns",
         "messages": [
           {
             "$ref": "#/channels/agentExtAssistantAnnotate/messages/request"
@@ -193,7 +198,8 @@
           "$ref": "#/channels/peerExtDecorateRow"
         },
         "x-mode": "gather",
-        "x-locality": "local"
+        "x-locality": "local",
+        "description": "Display formatted message timestamps on conversation rows"
       },
       "onDecorateAgents": {
         "action": "receive",
@@ -201,7 +207,8 @@
           "$ref": "#/channels/peerExtDecorateAgents"
         },
         "x-mode": "gather",
-        "x-locality": "local"
+        "x-locality": "local",
+        "description": "Display last-active relative timestamps in the agent list"
       },
       "notifyPeerChanged": {
         "action": "send",
@@ -210,6 +217,7 @@
         },
         "x-mode": "request",
         "x-locality": "local",
+        "description": "Refresh relative timestamps displayed in the workspace UI",
         "x-optional": true
       }
     },

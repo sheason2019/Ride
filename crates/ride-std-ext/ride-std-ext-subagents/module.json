@@ -128,6 +128,7 @@
         },
         "x-mode": "request",
         "x-locality": "central",
+        "description": "Spawn, message, inspect, and clean up delegated subagent conversations",
         "messages": [
           {
             "$ref": "#/channels/agentSessionApi/messages/request"
@@ -151,6 +152,7 @@
         },
         "x-mode": "publish",
         "x-locality": "local",
+        "description": "Detect when delegated subagents finish or fail to report back to the parent agent",
         "messages": [
           {
             "$ref": "#/channels/agentEventsBus/messages/event"
@@ -164,6 +166,7 @@
         },
         "x-mode": "gather",
         "x-locality": "local",
+        "description": "Register subagent delegation and status reporting tools for agents",
         "messages": [
           {
             "$ref": "#/channels/agentExtToolCatalog/messages/request"
@@ -210,6 +213,7 @@
         },
         "x-mode": "gather",
         "x-locality": "local",
+        "description": "Preserve active delegated subagent tracking info across conversation compactions",
         "messages": [
           {
             "$ref": "#/channels/agentExtCompactionFacts/messages/request"
@@ -247,7 +251,8 @@
           "$ref": "#/channels/peerExtDecorateRow"
         },
         "x-mode": "gather",
-        "x-locality": "local"
+        "x-locality": "local",
+        "description": "Render delegated subagent tool calls and summaries in conversation rows"
       },
       "onPanels": {
         "action": "receive",
@@ -255,7 +260,8 @@
           "$ref": "#/channels/peerExtPanels"
         },
         "x-mode": "gather",
-        "x-locality": "local"
+        "x-locality": "local",
+        "description": "Display the live subagents tree panel in the chat workspace"
       },
       "onPanelAction": {
         "action": "receive",
@@ -263,7 +269,8 @@
           "$ref": "#/channels/peerExtPanelAction"
         },
         "x-mode": "gather",
-        "x-locality": "local"
+        "x-locality": "local",
+        "description": "Handle user clicks to inspect or interrupt subagents from the side panel"
       },
       "onChrome": {
         "action": "receive",
@@ -271,7 +278,8 @@
           "$ref": "#/channels/peerExtChrome"
         },
         "x-mode": "gather",
-        "x-locality": "local"
+        "x-locality": "local",
+        "description": "Show active subagent status indicators in the workspace chrome"
       },
       "notifyPeerChanged": {
         "action": "send",
@@ -280,6 +288,7 @@
         },
         "x-mode": "request",
         "x-locality": "local",
+        "description": "Refresh the subagents side panel and status indicator when subagent state changes",
         "x-optional": true
       }
     }

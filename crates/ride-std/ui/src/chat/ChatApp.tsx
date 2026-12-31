@@ -12,6 +12,7 @@ import {
   TooltipContent,
   TooltipTrigger,
   TopFab,
+  isImeComposingEvent,
   useToast,
   type LightboxImage,
 } from '@ride/ui';
@@ -377,6 +378,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isImeComposingEvent(e)) return;
       if (
         e.key !== 'Escape' ||
         e.defaultPrevented ||

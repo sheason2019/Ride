@@ -15,6 +15,7 @@ pub mod identity;
 pub mod locator;
 pub mod module;
 pub mod permission_broker;
+mod permission_ensure;
 pub mod permissions;
 pub mod runtime;
 pub mod shared_config;
@@ -42,8 +43,8 @@ pub use host::{DEFAULT_PORT, RidePaths};
 pub use module::{
     BatchInstallItem, BatchInstallReport, CandidateCatalog, CandidateCatalogSnapshot,
     CandidateInstallStatus, CandidateModuleEntry, CandidateModuleView, CandidateSourceConfig,
-    CandidateSourceView, CanonicalId, ModuleReport, ModuleRpcExt, ModuleView, PackageDependency,
-    RemoteModulePreview, SemVer, bus_loader, mount_module_loader, storage_key, version_satisfies,
+    CandidateSourceView, CanonicalId, ModuleReport, ModuleRpcExt, ModuleView, RemoteModulePreview,
+    SemVer, bus_loader, mount_module_loader, storage_key, version_satisfies,
 };
 
 pub use permission_broker::{
@@ -51,11 +52,13 @@ pub use permission_broker::{
     mount_permission_control,
 };
 pub use permissions::{
-    MAX_CALL_CHAIN_DEPTH, PERMISSIONS_CHANNEL, PERMISSIONS_PENDING_CHANNEL, PendingApprovalRequest,
-    PermissionDecision, PermissionDefinitionView, PermissionGrantView, PermissionGrants,
-    RuntimeApprovalDecision, VIRTUAL_CLIPBOARD_READ, VIRTUAL_CLIPBOARD_WRITE, VIRTUAL_HOST_ENV,
-    VIRTUAL_HOST_EXEC, VIRTUAL_HOST_FS, builtin_kernel_definitions, grants_allow,
-    is_channel_allowed, lookup_grant, requires_wasi_reinstantiate, resolve_channel_definition,
+    EnsureMode, MAX_CALL_CHAIN_DEPTH, PERMISSIONS_CHANNEL, PERMISSIONS_ENSURE_CHANNEL,
+    PERMISSIONS_GUIDE_CHANNEL, PERMISSIONS_PENDING_CHANNEL, PendingApprovalRequest,
+    PermissionDecision, PermissionDefinitionView, PermissionEnsureRequest,
+    PermissionEnsureResponse, PermissionEnsureStatus, PermissionGrantView, PermissionGrants,
+    PermissionGuideNotice, RuntimeApprovalDecision, VIRTUAL_CLIPBOARD_READ,
+    VIRTUAL_CLIPBOARD_WRITE, VIRTUAL_HOST_EXEC, VIRTUAL_HOST_FS, builtin_kernel_definitions,
+    lookup_grant, module_permission_settings_route, resolve_channel_definition,
 };
 pub use zenoh_net::{
     CentralPresence, CentralPresenceWatcher, ProbeReply, ZenohRpc, local_locator,

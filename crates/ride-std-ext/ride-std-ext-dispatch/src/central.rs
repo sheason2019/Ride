@@ -110,25 +110,25 @@ pub(crate) async fn execute(d: &Delivery) -> Result<Vec<u8>, String> {
         .and_then(|input| input.remove(crate::machines::TARGET_FIELD));
     let response = match target {
         Some(Value::String(target)) => match crate::machines::parse_machine_url(&target) {
-            Ok((machine_code, cwd)) => match crate::machines::resolve(&machine_code, &cwd) {
+            Ok((machine_code, cwd)) => match crate::machines::resolve(&machine_code) {
                 Ok(crate::machines::Route::Local) => {
                     request.arguments_json = input.to_string();
-                    crate::tools::run_local(request, Some(cwd)).await
+                    crate::tools::run_local(request, cwd).await
                 }
                 Ok(crate::machines::Route::Remote(peer)) => {
                     request.arguments_json = input.to_string();
-                    dispatch(&peer, request, Some(cwd), Some(d.trace_id())).await
+                    dispatch(&peer, request, cwd, Some(d.trace_id())).await
                 }
                 Err(reason) => answered(Err(reason)),
             },
             Err(reason) => answered(Err(reason)),
         },
         Some(_) => answered(Err(format!(
-            "`{}` 是一个机器 URL：`<machine-code>:<directory>`",
+            "`{}` 是机器标识：`<machine-code>`（默认 ~/.ride）或 `<machine-code>:<directory>`",
             crate::machines::TARGET_FIELD
         ))),
         None => answered(Err(format!(
-            "这个工具需要 `{}`：给出机器 URL，形如 `mq7f3a:/a/dir`",
+            "这个工具需要 `{}`：给出 `<machine-code>` 或 `<machine-code>:<directory>`，例如 `mq7f3a` 或 `mq7f3a:/a/dir`",
             crate::machines::TARGET_FIELD
         ))),
     };

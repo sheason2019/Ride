@@ -5,8 +5,8 @@ use std::path::Path;
 
 use ride_kernel::{
     BusModule, ModuleContext, ModuleManifest, NodeRole, Orchestrator, PermissionDecision,
-    PermissionGrants, RidePaths, VIRTUAL_HOST_ENV, VIRTUAL_HOST_EXEC, VIRTUAL_HOST_FS, WasmRuntime,
-    grants_allow, wasm::PROTOCOL_VERSION,
+    PermissionGrants, RidePaths, VIRTUAL_CLIPBOARD_READ, VIRTUAL_HOST_EXEC, VIRTUAL_HOST_FS,
+    WasmRuntime, lookup_grant, wasm::PROTOCOL_VERSION,
 };
 
 fn hello_fixture_wasm() -> Vec<u8> {
@@ -95,7 +95,7 @@ async fn module_manifest_isolates_sandbox_and_grants_only_declared_permissions()
     write_module(
         &dir_b,
         "local/sandbox-b",
-        &[VIRTUAL_HOST_FS, VIRTUAL_HOST_EXEC, VIRTUAL_HOST_ENV],
+        &[VIRTUAL_HOST_FS, VIRTUAL_HOST_EXEC, VIRTUAL_CLIPBOARD_READ],
     );
 
     let runtime = WasmRuntime::new().expect("wasmtime runtime initializes");
@@ -105,8 +105,12 @@ async fn module_manifest_isolates_sandbox_and_grants_only_declared_permissions()
     assert_eq!(context_a.sandbox_dir, sandbox_a);
     assert!(context_a.grants.is_empty());
     assert!(module_a.grants().is_empty(), "{id_a}");
-    for permission in [VIRTUAL_HOST_FS, VIRTUAL_HOST_EXEC, VIRTUAL_HOST_ENV] {
-        assert!(!grants_allow(&module_a.grants(), permission), "{id_a}");
+    for permission in [VIRTUAL_HOST_FS, VIRTUAL_HOST_EXEC, VIRTUAL_CLIPBOARD_READ] {
+        assert_ne!(
+            lookup_grant(&module_a.grants(), permission),
+            Some(PermissionDecision::Allow),
+            "{id_a}"
+        );
     }
     let orch_a = Orchestrator::new();
     orch_a.mount_local(std::sync::Arc::new(module_a)).unwrap();
@@ -126,8 +130,12 @@ async fn module_manifest_isolates_sandbox_and_grants_only_declared_permissions()
     assert_eq!(context_b.sandbox_dir, sandbox_b);
     assert_eq!(context_b.grants.len(), 3);
     assert_eq!(id_b, "local/sandbox-b");
-    for permission in [VIRTUAL_HOST_FS, VIRTUAL_HOST_EXEC, VIRTUAL_HOST_ENV] {
-        assert!(grants_allow(&module_b.grants(), permission), "{id_b}");
+    for permission in [VIRTUAL_HOST_FS, VIRTUAL_HOST_EXEC, VIRTUAL_CLIPBOARD_READ] {
+        assert_eq!(
+            lookup_grant(&module_b.grants(), permission),
+            Some(PermissionDecision::Allow),
+            "{id_b}"
+        );
     }
     let orch_b = Orchestrator::new();
     orch_b.mount_local(std::sync::Arc::new(module_b)).unwrap();

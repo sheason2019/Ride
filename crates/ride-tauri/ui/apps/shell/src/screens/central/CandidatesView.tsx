@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   Check,
   ChevronRight,
-  Layers,
   Package,
   Plus,
   ShieldAlert,
@@ -27,6 +26,7 @@ import {
   TooltipTrigger,
   cn,
   formatCjkSpacing,
+  useImeComposition,
   useToast,
 } from '@ride/ui';
 import type { HostBridge } from '../../state/hostBridge';
@@ -58,6 +58,7 @@ export function CandidatesView({
 }: CandidatesViewProps) {
   const { t } = useTranslation();
   const { showToast } = useToast();
+  const subscribeIme = useImeComposition();
   const [snapshot, setSnapshot] = useState<CandidateCatalogSnapshot>({
     sources: [],
     modules: [],
@@ -185,18 +186,12 @@ export function CandidatesView({
     setSubscribing(true);
     setSubscribeError('');
     try {
-      const source = await bridge.candidateSubscribe(ref);
+      await bridge.candidateSubscribe(ref);
       setSubscribeInput('');
       setSubscribeOpen(false);
-      showToast(
-        formatCjkSpacing(t('candidateSourceSubscribedNotice', { name: source.name })),
-        'success',
-      );
       await loadSnapshot();
     } catch (err) {
-      const message = asHostFailure(err).message;
-      setSubscribeError(message);
-      showToast(message, 'error');
+      setSubscribeError(asHostFailure(err).message);
     } finally {
       setSubscribing(false);
     }
@@ -221,10 +216,6 @@ export function CandidatesView({
     try {
       await bridge.candidateUnsubscribe(source.reference);
       setActiveSourceRef((prev) => (prev === source.reference ? null : prev));
-      showToast(
-        formatCjkSpacing(t('candidateSourceRemovedNotice', { name: source.name })),
-        'info',
-      );
       await loadSnapshot();
     } catch (err) {
       showToast(asHostFailure(err).message, 'error');
@@ -235,12 +226,9 @@ export function CandidatesView({
 
   const applyBatchReport = (report: Awaited<ReturnType<NonNullable<HostBridge['moduleInstallBatch']>>>) => {
     const nextErrors: Record<string, string> = {};
-    let pendingCount = 0;
     for (const item of report.results) {
       if (item.error) {
         nextErrors[item.spec] = item.error;
-      } else if (item.report?.pending && item.report.pending.length > 0) {
-        pendingCount += 1;
       }
     }
     setItemErrors((prev) => ({ ...prev, ...nextErrors }));
@@ -255,16 +243,6 @@ export function CandidatesView({
         }),
         'warning',
       );
-    } else if (pendingCount > 0) {
-      showToast(
-        t('candidateBatchPending', {
-          succeeded: report.succeeded,
-          pending: pendingCount,
-        }),
-        'info',
-      );
-    } else {
-      showToast(t('candidateBatchSuccess', { count: report.succeeded }), 'success');
     }
   };
 
@@ -312,7 +290,6 @@ export function CandidatesView({
     if (!bridge.moduleRemove) return;
     try {
       await bridge.moduleRemove(mod.id, purge);
-      showToast(formatCjkSpacing(t('moduleRemovedNotice', { name: mod.name })), 'info');
       await Promise.all([onRefreshModules(), loadSnapshot()]);
     } catch (err) {
       showToast(asHostFailure(err).message, 'error');
@@ -588,22 +565,12 @@ export function CandidatesView({
               >
                 <div className="flex min-w-0 items-start justify-between gap-3">
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1">
-                    {mod.is_meta ? (
-                      <span
-                        title={t('candidateMetaBadge')}
-                        aria-label={t('candidateMetaBadge')}
-                        className="inline-flex shrink-0 items-center text-primary"
-                      >
-                        <Layers size={14} aria-hidden="true" />
-                      </span>
-                    ) : (
-                      <span
-                        aria-hidden="true"
-                        className="inline-flex shrink-0 items-center text-muted-foreground"
-                      >
-                        <Package size={14} />
-                      </span>
-                    )}
+                    <span
+                      aria-hidden="true"
+                      className="inline-flex shrink-0 items-center text-muted-foreground"
+                    >
+                      <Package size={14} />
+                    </span>
                     <span className="min-w-0 break-words text-sm leading-snug font-medium text-foreground">
                       {mod.name}
                     </span>
@@ -724,7 +691,9 @@ export function CandidatesView({
             setSubscribeInput(e.target.value);
             if (subscribeError) setSubscribeError('');
           }}
+          {...subscribeIme.compositionProps}
           onKeyDown={(e) => {
+            if (subscribeIme.isComposingKeyDown(e)) return;
             if (e.key === 'Enter') void handleSubscribe();
           }}
         />

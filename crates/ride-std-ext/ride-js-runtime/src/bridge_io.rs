@@ -463,15 +463,22 @@ struct JsSpawnReq {
 fn install_sys_and_process(ctx: &Ctx<'_>) -> JsResult<()> {
     let g = ctx.globals();
     g.set(
-        "__ride_sys_env",
+        "__ride_sys_info",
         Func::from(|| -> String {
-            let e = sys::env();
+            let info = sys::info();
+            let role = match info.role {
+                sys::NodeRole::Central => "central",
+                sys::NodeRole::Peer => "peer",
+            };
             json!({
-                "cwd": e.cwd,
-                "os": e.os,
-                "arch": e.arch,
-                "machineCode": e.machine_code,
-                "connectId": e.connect_id,
+                "role": role,
+                "homeDir": info.home_dir,
+                "userHome": info.user_home,
+                "assetsDir": info.assets_dir,
+                "os": info.os,
+                "arch": info.arch,
+                "machineCode": info.machine_code,
+                "connectId": info.connect_id,
             })
             .to_string()
         }),

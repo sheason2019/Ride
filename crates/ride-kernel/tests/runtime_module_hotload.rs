@@ -105,7 +105,7 @@ async fn runtime_installed_pure_ui_module_syncs_without_restart_and_respects_app
         .await
         .expect("install pure ui module");
     assert!(report.enabled, "no install permissions: {report:?}");
-    assert!(report.pending.is_empty(), "{report:?}");
+    assert!(report.enabled, "{report:?}");
 
     peer.sync_modules().await.expect("sync after install");
     let mods = peer.current_modules();
@@ -167,7 +167,8 @@ async fn runtime_installed_pure_ui_module_syncs_without_restart_and_respects_app
     );
 
     // A package declaring install-approval permissions installs disabled and never
-    // reaches the peer without explicit approval.
+    // A module declaring high-risk permissions still runs and syncs to peers in sandbox mode,
+    // while its unapproved permissions remain ungranted.
     let risky_dir = work_dir.path().join("risky");
     write_plain_module(
         &risky_dir,
@@ -183,14 +184,13 @@ async fn runtime_installed_pure_ui_module_syncs_without_restart_and_respects_app
         .await
         .expect("install risky module");
     assert!(
-        !report.enabled,
-        "unapproved module must not run: {report:?}"
+        report.enabled,
+        "module runs immediately in sandbox: {report:?}"
     );
-    assert_eq!(report.pending, vec![VIRTUAL_HOST_FS.to_string()]);
     peer.sync_modules().await.expect("sync after risky install");
     assert!(
-        !peer.current_modules().iter().any(|m| m.id == "local/risky"),
-        "pending module must not sync to the peer"
+        peer.current_modules().iter().any(|m| m.id == "local/risky"),
+        "sandboxed module syncs to the peer"
     );
 }
 
@@ -499,21 +499,14 @@ async fn zero_perm_module_syncs_while_risky_sibling_waits_and_approves_inline() 
             &[],
         )
         .await
-        .expect("risky pending install");
-    assert!(!risky_report.enabled, "{risky_report:?}");
-    assert_eq!(risky_report.pending, vec![VIRTUAL_HOST_FS.to_string()]);
+        .expect("risky sandbox install");
+    assert!(risky_report.enabled, "{risky_report:?}");
 
     wait_for_module_presence(&mut updates, "local/safe-mod", true).await;
-    assert!(
-        peer.current_modules()
-            .iter()
-            .all(|m| m.id != "local/risky-mod"),
-        "risky-mod stays pending and unsynced"
-    );
+    wait_for_module_presence(&mut updates, "local/risky-mod", true).await;
     let inline_approved = installer
         .set_enabled("local/risky-mod", true, &[VIRTUAL_HOST_FS.to_string()])
         .await
-        .expect("inline package approve succeeds");
-    assert!(inline_approved.pending.is_empty(), "{inline_approved:?}");
-    wait_for_module_presence(&mut updates, "local/risky-mod", true).await;
+        .expect("inline package grant succeeds");
+    assert!(inline_approved.enabled, "{inline_approved:?}");
 }

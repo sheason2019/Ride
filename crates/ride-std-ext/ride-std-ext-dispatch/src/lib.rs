@@ -35,7 +35,6 @@ use wit_bindgen::rt::async_support::spawn_local;
 
 pub(crate) mod contract;
 
-const CHAT_EXT_CHROME: &str = crate::contract::channels::PEER_EXT_CHROME;
 const CHAT_EXT_PASTE: &str = crate::contract::channels::PEER_EXT_PASTE;
 const CHAT_EXT_DECORATE_ROW: &str = crate::contract::channels::PEER_EXT_DECORATE_ROW;
 const CHAT_EXT_CHANGED: &str = crate::contract::channels::PEER_EXT_CHANGED;
@@ -66,7 +65,6 @@ impl exports::ride::kernel::module_guest::Guest for DispatchComponent {
             }
             NodeRole::Peer => &[
                 crate::contract::channels::PEER_EXT_PROMPT_INGEST,
-                CHAT_EXT_CHROME,
                 CHAT_EXT_PASTE,
                 CHAT_EXT_DECORATE_ROW,
                 wire::EXECUTE_CHANNEL,
@@ -231,7 +229,6 @@ async fn handle_channel(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> 
         crate::contract::channels::AGENT_EXT_COMPACTION_FACTS => central::facts(d).await,
         crate::contract::channels::AGENT_EXT_INSTRUCTION => listing::instruction(d),
         crate::contract::channels::PEER_EXT_PROMPT_INGEST => peer::prompt_ingest(d).await,
-        CHAT_EXT_CHROME => listing::chat_chrome(),
         CHAT_EXT_PASTE => listing::chat_paste(d),
         CHAT_EXT_DECORATE_ROW => listing::chat_decorate_row(d),
         wire::IDENTITY_CHANNEL => {
@@ -266,7 +263,7 @@ mod tests {
         let mut calls = 0usize;
         let frame = serde_json::to_vec(&machines::Identity {
             machine_code: "retry-peer".into(),
-            cwd: "/work".into(),
+            home_dir: "/home/u/.ride".into(),
             os: "macos".into(),
             arch: "aarch64".into(),
         })
@@ -291,7 +288,7 @@ mod tests {
         assert!(
             machines::list()
                 .iter()
-                .any(|e| e["machine"] == serde_json::json!("retry-peer:/work"))
+                .any(|e| e["machine"] == serde_json::json!("retry-peer"))
         );
         machines::left(peer);
     }
@@ -302,7 +299,7 @@ mod tests {
         let gens = RefCell::new(HashMap::from([(peer.to_string(), 1u64)]));
         let frame = serde_json::to_vec(&machines::Identity {
             machine_code: "stale-peer".into(),
-            cwd: "/ghost".into(),
+            home_dir: "/home/u/.ride".into(),
             os: "linux".into(),
             arch: "x86_64".into(),
         })
@@ -322,7 +319,7 @@ mod tests {
         assert!(
             machines::list()
                 .iter()
-                .all(|e| e["machine"] != serde_json::json!("stale-peer:/ghost"))
+                .all(|e| e["machine"] != serde_json::json!("stale-peer"))
         );
     }
 }

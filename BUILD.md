@@ -6,7 +6,7 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 
 标「**实测**」的在构建机上真跑过并附耗时/字节数；标「**未实测**」的只经代码审查。
 
-**引擎已拆分为两个独立同构包：`ride-std`（4 个纯安全核心模块，极简无危险权限对话核心）与 `ride-std-ext`（6 个可选扩展模块：`dispatch` / `subagents` / `mcp` / `time` / `novel` / `foundry`）。** `crates/ride-std/module.json` 与 `crates/ride-std-ext/module.json` 分别声明它们；下面所有命令都按这两个声明来。
+**引擎由 10 个独立同构模块组成：4 个纯安全核心模块（`ride-std-provider` / `ride-std-agent` / `ride-std-peer` / `ride-std-chat`）与 6 个可选扩展模块（`ride-std-ext-dispatch` / `subagents` / `mcp` / `time` / `novel` / `foundry`）。** 每个模块各自维护独立的 `module.json`，并按独立 OCI 制品打包与安装；下面所有命令都按独立模块来。
 
 ---
 
@@ -19,8 +19,8 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
        -p ride-std-ext-mcp -p ride-std-ext-time -p ride-std-ext-novel -p ride-std-ext-foundry -p ride-js-runtime \
        --target wasm32-wasip3
         →  target/wasm32-wasip3/release/ride_std_*.wasm（4 个核心 + 6 个扩展 + ride-js-runtime wasm + module.json + ui/）
-           开发/测试热安装：运行 node scripts/package-ride-std.mjs --module all 产出 dist/ride-std.oci、dist/ride-std-ext.oci 与 .oci.tar.gz（另可加 --stage-only 写出暂存目录）
-        ↓   通过 OCI 热安装把 module 写入目标 home 的 modules/ride-std/（及按需安装的 modules/ride-std-ext/）
+           开发/测试热安装：运行 node scripts/package-ride-std.mjs --module all 产出各模块的 dist/<module>.oci 与 .oci.tar.gz（另可加 --stage-only 写出暂存目录）
+        ↓   通过 OCI 热安装把各模块写入目标 home 的 modules/<storage_key>/
 ② cargo build -p ride-cli          →  target/<profile>/ride      TUI / CLI
    (cd crates/ride-tauri && ./ui/node_modules/.bin/tauri build)             桌面端 GUI（dmg/AppImage/deb/msi）
    (cd crates/ride-tauri && ./ui/node_modules/.bin/tauri android build)     Android APK
@@ -31,12 +31,12 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 AsyncAPI 通道权限全部批准的 module。所以「引擎」和第三方 module 完全平等，都靠磁盘分发。
 
 这带来一条新纪律：**原生二进制不再自带引擎**。任何要跑 central 的 home 都必须先
-把 `module.json` 与核心 wasm + `ui/` 放进 `modules/ride-std/code/`，并写一份 `state.json`
-（启用、批准 manifest 声明的权限）。`ride module install ride-std`（或从 GHCR 拉取
-`ghcr.io/sheason2019/ride-std:protocol-0.1.2`）会替你完成 CAS 校验与安装；各壳层 0-UI 空工作区也提供外置推荐目录一键安装入口。
+把各核心模块的 `module.json`、wasm 与 `ui/` 安装进 `modules/<storage_key>/code/`，并写一份 `state.json`
+（启用、批准 manifest 声明的权限）。`ride module install ghcr.io/sheason2019/ride-std-chat:protocol-0.1.2`
+会自动解析并完成其核心依赖模块的 CAS 校验与安装；各壳层 0-UI 空工作区也提供外置推荐目录一键安装入口。
 
-开发和正式环境走同一条磁盘与热安装路径：构建完 wasm 后运行 `node scripts/package-ride-std.mjs`
-产出 `dist/ride-std.oci` 与 `dist/ride-std-<version>.oci.tar.gz`，通过 `ride module install ./dist/ride-std.oci` 或 GUI 扩展页「选择本地包…」直接热安装 `.oci.tar.gz` 到运行中的 Central（或提前安装到目标 home）；内核启动时只加载 home 里已安装的 module，没有任何环境变量旁路或 `target/` 回退。
+开发和正式环境走同一条磁盘与热安装路径：构建完 wasm 后运行 `node scripts/package-ride-std.mjs --module all`
+产出各独立模块的 `dist/<module>.oci` 与 `dist/<module>-<version>.oci.tar.gz`，通过 `ride module install ./dist/ride-std-chat.oci` 或 GUI 扩展页「选择本地包…」直接热安装 `.oci.tar.gz` 到运行中的 Central（或提前安装到目标 home）；内核启动时只加载 home 里已安装的 module，没有任何环境变量旁路或 `target/` 回退。
 
 **实测**（Linux，本树）：
 
@@ -206,18 +206,17 @@ Copy-Item target\release\ride.exe "$env:USERPROFILE\.cargo\bin\ride.exe" -Force
 `ride-kernel` 不内嵌引擎，原生二进制（CLI / TUI / Tauri）与 `ride-std` 引擎通过 GHCR 独立发版：
 
 - **终端用户云原生安装（CLI / TUI / Tauri）**：
-  - CLI：`ride module install ghcr.io/sheason2019/ride-std`（先执行 `InspectRemote` 预览再拉取 CAS 层）或安装离线 `.oci.tar` / `.oci` 目录；支持 `ride module mirror set <registry> <mirror>`、离线 `ride module rollback <id>` 与 `ride module gc`。
+  - CLI：`ride module install ghcr.io/sheason2019/ride-std-chat`（先执行 `InspectRemote` 预览再拉取 CAS 层并自动解析核心依赖）或安装离线 `.oci.tar` / `.oci` 目录；支持 `ride module mirror set <registry> <mirror>`、离线 `ride module rollback <id>` 与 `ride module gc`。
   - TUI / Tauri 0-UI 空工作区：在节点扩展管理页直接输入标准 OCI 引用（如 `ghcr.io/<owner>/<module>`）或导入本地 `.oci.tar.gz` 包 -> 权限审批 -> 热替换秒进工作区。
 - **本地构建与 OCI 热安装**：运行
-  `node scripts/package-ride-std.mjs --format oci --verify-determinism` 产出
-  `dist/ride-std.oci` 与可直接通过 GUI「选择本地包…」导入的 `dist/ride-std-<version>.oci.tar.gz`，随后通过 `ride module install` 或 GUI 扩展页直接热安装到运行中的 Central；跑 Rust 集成测试前另执行 `--stage-only` 写入 `target/wasm32-wasip3/release`。
+  `node scripts/package-ride-std.mjs --module all --format oci --verify-determinism` 产出各独立模块的 `dist/<module>.oci` 与可直接通过 GUI「选择本地包…」导入的 `dist/<module>-<version>.oci.tar.gz`，随后通过 `ride module install` 或 GUI 扩展页直接热安装到运行中的 Central；跑 Rust 集成测试前另执行 `--stage-only` 写入 `target/wasm32-wasip3/release`。
 - **类 `tauri dev` 自动热监听（推荐本地迭代）**：
   - 第三方/通用 module：`ride module dev ./my-module [--url <central-url>]`（监听变化并自动热安装给指定 Central）。
   - `ride-std` 仓库内开发：`node scripts/dev-ride-std.mjs [--url <central-url>] [--watch-wasm]`（按改动的子模块增量重编 UI/wasm，刷新 `.oci` 后直接推给运行中的 Central，内核自动跳过未变更模块）。
 
 ## 4. 验证 module 安装（唯一不能跳过的一步）
 
-内核不内嵌 wasm，所以唯一诚实的问题是「目标 home 的 `modules/ride-std/code/` 里，
+内核不内嵌 wasm，所以唯一诚实的问题是「目标 home 的 `modules/<storage_key>/code/` 里，
 `module.json` 声明的每一个 wasm 都在，且与刚构建的那份逐字节相同」。
 
 ```sh
@@ -225,11 +224,11 @@ root=$(git rev-parse --show-toplevel)
 home=<目标 home>
 # 构建 wasm 并打包确定性 OCI Layout，再通过 ride module install 安装到目标 home：
 node scripts/package-ride-std.mjs --module all --format oci --verify-determinism --tag 0.2.0
-# ride-std 为纯安全核心模块，安装无需审批任何危险权限：
-ride module install ./dist/ride-std.oci --home "$home"
-# 如需文件/命令工具、外部输入源、时间戳、多子代理等扩展能力，按需安装 ride-std-ext：
-ride module install ./dist/ride-std-ext.oci --home "$home" \
-    --approve kernel/host/fs --approve kernel/host/exec --approve kernel/host/env
+# 安装 ride-std-chat 会自动从同目录解析并安装其 AsyncAPI 依赖（peer/agent/provider）：
+ride module install ./dist/ride-std-chat.oci --home "$home"
+# 如需文件/命令工具等扩展能力，按需安装对应扩展模块（默认沙箱运行，高危权限运行时按需审批或用 --approve 预授权）：
+ride module install ./dist/ride-std-ext-dispatch.oci --home "$home" \
+    --approve kernel/host/fs --approve kernel/host/exec
 ```
 
 验证：`ride doctor --url <url> --home <home>` 的 `mounted` 列出模块、`modules` 列出
@@ -250,8 +249,8 @@ ride module install ./dist/ride-std-ext.oci --home "$home" \
 
 | 症状 | 原因 | 修法 |
 |---|---|---|
-| `no module handles \`ride:std-peer/session@0.1.0\``（启动 TUI 或跑测试时） | 目标 home 里没有安装 `ride-std`；或未执行 `--stage-only` | 按 §4 安装 `dist/ride-std.oci` 到 home（测试则先跑 `node scripts/package-ride-std.mjs --stage-only`） |
-| 跑 `crates/ride-kernel/tests` / `crates/ride-ratatui/tests` 时 `missing staged ...` / `No such file or directory` | `target/wasm32-wasip3/release` 里缺声明的 wasm 或 `module.json` | 按 §1 把全部 9 个 wasm 编进 `target/wasm32-wasip3/release` 并运行 `node scripts/package-ride-std.mjs --stage-only` |
+| `no module handles \`ride:std-peer/session@0.1.0\``（启动 TUI 或跑测试时） | 目标 home 里没有安装核心模块；或未执行 `--stage-only` | 按 §4 安装 `dist/ride-std-chat.oci`（含依赖）到 home（测试则先跑 `node scripts/package-ride-std.mjs --stage-only`） |
+| 跑 `crates/ride-kernel/tests` / `crates/ride-ratatui/tests` 时 `missing staged ...` / `No such file or directory` | `target/wasm32-wasip3/release` 里缺声明的 wasm 或 `module.json` | 按 §1 把全部 11 个 wasm 编进 `target/wasm32-wasip3/release` 并运行 `node scripts/package-ride-std.mjs --stage-only` |
 | `declares \`ride:…\` in accepts but does not export it` / `no module handles \`ride:std/…\`` | 磁盘 `module.json` 与 wasm 来自不同构建 | 按 §4 重装同一批 |
 | `Toolchain installation '/usr/lib/jvm/java-21-openjdk' does not provide the required capabilities: [JAVA_COMPILER]` | `JAVA_HOME`/`javac` 指向 **JRE** | `export JAVA_HOME=<JDK 17+>`，确认 `$JAVA_HOME/bin/javac -version` |
 | `link.exe not found`（Windows） | 缺 MSVC C++ 生成工具 | 装 Visual Studio Build Tools |
@@ -263,7 +262,7 @@ ride module install ./dist/ride-std-ext.oci --home "$home" \
 
 1. 先读 §1，接受「不能跳步」：**不要**跳过 ① 直接建 ②。
 2. 按 §3 选本平台一节逐条跑，每步确认产物文件存在（`ls -l` / `Get-Item`）。
-3. ② 之前若 `crates/ride-std*/`、`crates/ride-std/module.json` 或 `Cargo.lock` 有
+3. ② 之前若 `crates/ride-std*/`、任意 `module.json` 或 `Cargo.lock` 有
    改动，**必须**重建 ① 的全部 wasm 模块。
 4. 打包 OCI module（`node scripts/package-ride-std.mjs --format oci`）用于热安装，并按需加 `--stage-only` 供集成测试读取。
 5. 收尾跑 §4。**不跑等于没构建**：里面可能是上周的引擎，而构建期零报警。

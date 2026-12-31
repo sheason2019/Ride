@@ -62,9 +62,9 @@ function makeBridge(
       module_sync: { phase: 'ready', module_count: initialMods.length, ui_module_count: initialMods.length },
     }),
     centralForget: vi.fn().mockResolvedValue([]),
-    moduleInstallUrl: vi.fn().mockResolvedValue({ id: 'alpha-module/alpha', version: '0.1.0', enabled: true, pending: [] }),
-    moduleInstallBytes: vi.fn().mockResolvedValue({ id: 'alpha-module/alpha', version: '0.1.0', enabled: true, pending: [] }),
-    moduleSetEnabled: vi.fn().mockResolvedValue({ id: 'alpha-module/alpha', version: '0.1.0', enabled: true, pending: [] }),
+    moduleInstallUrl: vi.fn().mockResolvedValue({ id: 'alpha-module/alpha', version: '0.1.0', enabled: true }),
+    moduleInstallBytes: vi.fn().mockResolvedValue({ id: 'alpha-module/alpha', version: '0.1.0', enabled: true }),
+    moduleSetEnabled: vi.fn().mockResolvedValue({ id: 'alpha-module/alpha', version: '0.1.0', enabled: true }),
     moduleRemove: vi.fn().mockResolvedValue({}),
     modulesList: vi.fn().mockResolvedValue([]),
     uiModulesList: vi.fn().mockResolvedValue(initialMods),
@@ -233,7 +233,7 @@ describe('UI hot-swap & cache busting', () => {
     betaSdk.dispose?.();
   });
 
-  it('guides a newly pending module from toast to approval and pushes pending count to guests', async () => {
+  it('guides users via permission_guide toast to Module Detail and tracks live runtime approval count', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
@@ -241,145 +241,26 @@ describe('UI hot-swap & cache busting', () => {
     const bridge = makeBridge([alphaV1], (cb) => {
       eventCb = cb;
     });
-    const view = (id: string, extra: Partial<ModuleView> = {}): ModuleView => ({
-      id,
-      storage_key: id,
+    const riskyModule: ModuleView = {
+      id: 'agent-risky',
+      storage_key: 'agent-risky',
       version: '0.1.0',
-      enabled: false,
-      pending_permissions: ['kernel/host/fs'],
-      essential: false,
-      order: 0,
-      source: null,
-      installed_at: '',
-      last_error: null,
-      ...extra,
-    });
-    const calm = view('calm-module', { enabled: true, pending_permissions: [] });
-    const oldRisky = view('old-risky');
-    const agentRisky = view('agent-risky');
-    let modulesNow: ModuleView[] = [oldRisky];
-    vi.mocked(bridge.modulesList).mockImplementation(async () => modulesNow);
-    const pushModules = (list: ModuleView[]) => {
-      modulesNow = list;
-      act(() => {
-        eventCb?.({ type: 'modules', data: list });
-      });
-    };
-
-    render(<App bridge={bridge} />);
-    await waitFor(() => {
-      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
-    });
-    await user.click(screen.getByTestId('central-item-__local__'));
-    await waitFor(() => {
-      expect(screen.getByTestId('central-enter-server-btn')).toBeEnabled();
-    });
-    await user.click(screen.getByTestId('central-enter-server-btn'));
-    await user.click(await screen.findByTestId('central-entry-alpha'));
-    const alphaIframe = await waitFor(() =>
-      screen.getByTestId('module-frame-iframe-alpha') as HTMLIFrameElement,
-    );
-    const { sdk: guestSdk } = attachModuleFrameGuest(alphaIframe);
-    const navState: { current: NavigationStateSnapshot | null } = { current: null };
-    guestSdk.navigation.subscribeState?.((s) => {
-      navState.current = s;
-    });
-
-    // A module already pending when the shell loaded is the baseline:
-    // counted in navigationState, with no toast announcing it as news.
-    pushModules([oldRisky]);
-    await waitFor(() => {
-      expect(navState.current?.pendingModuleCount).toBe(1);
-    });
-    expect(screen.queryByText(/运行前需要你的批准/)).not.toBeInTheDocument();
-
-    // A module published at runtime announces itself with a Review action,
-    // and the pending count pushes to navigationState.
-    pushModules([calm, oldRisky, agentRisky]);
-    expect(await screen.findByText(/agent-risky 已安装/)).toBeInTheDocument();
-    expect(navState.current?.pendingModuleCount).toBe(2);
-
-    await user.click(screen.getByRole('button', { name: '去审批' }));
-    guestSdk.dispose?.();
-    await waitFor(() => {
-      expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
-    });
-
-    const riskyCard = screen.getByTestId('central-module-row-agent-risky');
-    await user.click(within(riskyCard).getByRole('button', { name: '审批' }));
-    await user.click(screen.getByTestId('module-approve-confirm-btn'));
-    await waitFor(() => {
-      expect(bridge.moduleSetEnabled).toHaveBeenCalledWith('agent-risky', true, ['kernel/host/fs']);
-    });
-
-    // Approval lands: open entry again and every pending badge clears.
-    const agentMod = makeMod('agent-risky', '0.1.0', 'sha-risky');
-    const approvedView = (id: string) =>
-      view(id, { enabled: true, pending_permissions: [] });
-    modulesNow = [calm, approvedView('old-risky'), approvedView('agent-risky')];
-    act(() => {
-      eventCb?.({
-        type: 'modules',
-        data: modulesNow,
-      });
-      eventCb?.({
-        type: 'modules_updated',
-        data: {
-          generation: 3,
-          reason: 'hot_reload',
-          changed_modules: ['agent-risky'],
-          ui_modules: [alphaV1, agentMod],
+      enabled: true,
+      required_permissions: [
+        {
+          permission: 'kernel/host/fs',
+          provider: 'host/kernel',
+          description: 'Read and write host filesystem',
+          default_permission: 'approve',
         },
-      });
-    });
-    await user.click(screen.getByTestId('central-enter-server-btn'));
-    await user.click(await screen.findByTestId('central-entry-alpha'));
-    const nextAlphaIframe = await waitFor(() =>
-      screen.getByTestId('module-frame-iframe-alpha') as HTMLIFrameElement,
-    );
-    const { sdk: nextSdk } = attachModuleFrameGuest(nextAlphaIframe);
-    expect(nextSdk.navigation.getState?.()?.pendingModuleCount).toBe(0);
-    expect(nextSdk.navigation.getState?.()?.entries.map((e) => e.moduleId)).toContain('agent-risky');
-    nextSdk.dispose?.();
-
-    // A second pending module re-toasts, and Review jumps back to Central Detail.
-    pushModules([
-      calm,
-      approvedView('old-risky'),
-      approvedView('agent-risky'),
-      view('second-risky'),
-    ]);
-    expect(await screen.findByText(/second-risky 已安装/)).toBeInTheDocument();
-    const secondToast = screen
-      .getByText(/second-risky 已安装/)
-      .closest('[data-slot="toast"]') as HTMLElement;
-    await user.click(within(secondToast).getByRole('button', { name: '去审批' }));
-    await waitFor(() => {
-      expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
-    });
-    expect(screen.getByTestId('central-module-row-second-risky')).toBeInTheDocument();
-  });
-
-  it('toasts the first dangerous publish on an initially empty central', async () => {
-    await i18n.changeLanguage('zh');
-    const user = userEvent.setup();
-    let eventCb: ((frame: HostEventFrame) => void) | null = null;
-    const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1');
-    const bridge = makeBridge([alphaV1], (cb) => {
-      eventCb = cb;
-    });
-    const firstRisky: ModuleView = {
-      id: 'first-risky',
-      storage_key: 'first-risky',
-      version: '0.1.0',
-      enabled: false,
-      pending_permissions: ['kernel/host/fs'],
+      ],
       essential: false,
       order: 0,
       source: null,
       installed_at: '',
       last_error: null,
     };
+    vi.mocked(bridge.modulesList).mockResolvedValue([riskyModule]);
 
     render(<App bridge={bridge} />);
     await waitFor(() => {
@@ -401,75 +282,59 @@ describe('UI hot-swap & cache busting', () => {
     });
 
     expect(navState.current?.pendingModuleCount).toBe(0);
-    act(() => {
-      eventCb?.({ type: 'modules', data: [firstRisky] });
-    });
-    expect(await screen.findByText(/first-risky 已安装/)).toBeInTheDocument();
-    expect(navState.current?.pendingModuleCount).toBe(1);
-    guestSdk.dispose?.();
-    await user.click(screen.getByRole('button', { name: '去审批' }));
-    await waitFor(() => {
-      expect(screen.getByTestId('central-module-row-first-risky')).toBeInTheDocument();
-    });
-  });
 
-  it('ignores an initial null modules frame before the first real listing', async () => {
-    await i18n.changeLanguage('zh');
-    const user = userEvent.setup();
-    let eventCb: ((frame: HostEventFrame) => void) | null = null;
-    const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1');
-    const bridge = makeBridge([alphaV1], (cb) => {
-      eventCb = cb;
-    });
-    vi.mocked(bridge.modulesList).mockResolvedValue(null as never);
-    const view = (id: string): ModuleView => ({
-      id,
-      storage_key: id,
-      version: '0.1.0',
-      enabled: false,
-      pending_permissions: ['kernel/host/fs'],
-      essential: false,
-      order: 0,
-      source: null,
-      installed_at: '',
-      last_error: null,
-    });
-
-    render(<App bridge={bridge} />);
-    await waitFor(() => {
-      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
-    });
-    await user.click(screen.getByTestId('central-item-__local__'));
-    await waitFor(() => {
-      expect(screen.getByTestId('central-enter-server-btn')).toBeEnabled();
-    });
-    await user.click(screen.getByTestId('central-enter-server-btn'));
-    await user.click(await screen.findByTestId('central-entry-alpha'));
-    const alphaIframe = await waitFor(() =>
-      screen.getByTestId('module-frame-iframe-alpha') as HTMLIFrameElement,
-    );
-    const { sdk: guestSdk } = attachModuleFrameGuest(alphaIframe);
-    const navState: { current: NavigationStateSnapshot | null } = { current: null };
-    guestSdk.navigation.subscribeState?.((s) => {
-      navState.current = s;
-    });
-
+    // Live runtime approval prompts drive pendingModuleCount in guest navigationState.
     act(() => {
-      eventCb?.({ type: 'modules', data: null });
-    });
-    act(() => {
-      eventCb?.({ type: 'modules', data: [view('old-risky')] });
+      eventCb?.({
+        type: 'pending_permissions',
+        data: [
+          {
+            request_id: 'req-1',
+            caller: 'agent-risky',
+            provider: 'host/kernel',
+            permission: 'kernel/host/exec',
+            description: 'Run host processes',
+            created_at_ms: 1,
+            expires_at_ms: 120_000,
+          },
+        ],
+      });
     });
     await waitFor(() => {
       expect(navState.current?.pendingModuleCount).toBe(1);
     });
-    expect(screen.queryByText(/运行前需要你的批准/)).not.toBeInTheDocument();
-
     act(() => {
-      eventCb?.({ type: 'modules', data: [view('old-risky'), view('agent-risky')] });
+      eventCb?.({ type: 'pending_permissions', data: [] });
     });
-    expect(await screen.findByText(/agent-risky 已安装/)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(navState.current?.pendingModuleCount).toBe(0);
+    });
+
+    // A permission_guide event from a denied/rejected permission opens the
+    // unified permission guidance dialog whose primary action jumps straight
+    // to Module Detail.
+    act(() => {
+      eventCb?.({
+        type: 'permission_guide',
+        data: {
+          caller: 'agent-risky',
+          permission: 'kernel/host/fs',
+          description: 'Read and write host filesystem',
+          settings_route: '/central/modules/agent-risky?permission=kernel%2Fhost%2Ffs',
+          created_at_ms: 1_700_000_000_000,
+        },
+      });
+    });
+
+    const guideDialog = await screen.findByTestId('permission-guide-dialog');
+    await user.click(within(guideDialog).getByTestId('permission-guide-open-settings'));
     guestSdk.dispose?.();
+
+    await waitFor(() => {
+      expect(screen.getByTestId('module-detail-view')).toBeInTheDocument();
+    });
+    expect(window.location.hash).toContain('permission=kernel%2Fhost%2Ffs');
+    expect(screen.getByTestId('module-permission-row-kernel/host/fs')).toBeInTheDocument();
   });
 
   it('blocks internal tauri origins and preserves iframe DOM node across backend hot-swaps', () => {

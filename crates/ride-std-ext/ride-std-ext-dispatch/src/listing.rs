@@ -28,64 +28,9 @@ pub(crate) fn instruction(d: &Delivery) -> Result<Vec<u8>, String> {
     let sections = vec![InstructionSection {
         id: "machines".into(),
         priority: 60,
-        content: "每次调用 bash、read、write、edit、grep、glob、instructions 都用 `machine`（`<machine-code>:<directory>`）写明在哪台机器的哪个目录执行；用 `machines` 查看可用机器。首次在某个机器目录工作或进入子目录修改前，先用 `instructions` 读取该处的项目规则与技能清单。".into(),
+        content: "每次调用 bash、read、write、edit、grep、glob、instructions 都用 `machine` 写明在哪台机器执行：写 `<machine-code>` 默认在该机的 `~/.ride` 目录执行，指定项目目录写 `<machine-code>:<directory>`；用 `machines` 查看可用机器。首次在某个机器目录工作或进入子目录修改前，先用 `instructions` 读取该处的项目规则与技能清单。".into(),
     }];
     serde_json::to_vec(&InstructionResponse { sections }).map_err(|err| err.to_string())
-}
-
-fn workspace_context() -> (Option<String>, Option<String>) {
-    let cwd = crate::ride::kernel::sys::env().cwd;
-    let trimmed = cwd.trim();
-    if trimmed.is_empty() || trimmed == "/module" {
-        return (None, None);
-    }
-    let dir = trimmed.to_string();
-    let branch = resolve_git_branch(std::path::Path::new(&dir), |p| {
-        crate::ride::kernel::sys::host_fs_path(p)
-    });
-    (Some(dir), branch)
-}
-
-fn parse_git_head(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    let rest = trimmed.strip_prefix("ref:")?.trim();
-    let branch = rest.strip_prefix("refs/heads/")?.trim();
-    (!branch.is_empty()).then(|| branch.to_string())
-}
-
-fn resolve_git_branch(
-    start: &std::path::Path,
-    map_host: impl Fn(&str) -> String,
-) -> Option<String> {
-    let mut cur = Some(start);
-    while let Some(dir) = cur {
-        let dot_git = dir.join(".git");
-        let mapped_git = std::path::PathBuf::from(map_host(&dot_git.to_string_lossy()));
-        if mapped_git.is_dir() {
-            if let Ok(head) = std::fs::read_to_string(mapped_git.join("HEAD")) {
-                return parse_git_head(&head);
-            }
-            return None;
-        }
-        if mapped_git.is_file()
-            && let Ok(content) = std::fs::read_to_string(&mapped_git)
-            && let Some(gitdir_raw) = content.trim().strip_prefix("gitdir:")
-        {
-            let gitdir_raw = gitdir_raw.trim();
-            let gitdir_host = if std::path::Path::new(gitdir_raw).is_absolute() {
-                std::path::PathBuf::from(gitdir_raw)
-            } else {
-                dir.join(gitdir_raw)
-            };
-            let mapped_gitdir = std::path::PathBuf::from(map_host(&gitdir_host.to_string_lossy()));
-            if let Ok(head) = std::fs::read_to_string(mapped_gitdir.join("HEAD")) {
-                return parse_git_head(&head);
-            }
-            return None;
-        }
-        cur = dir.parent();
-    }
-    None
 }
 
 fn read_host_image(raw_path: &str, map_host: impl Fn(&str) -> String) -> Option<String> {
@@ -142,20 +87,6 @@ fn detect_image_path(text: &str) -> Option<String> {
         .iter()
         .any(|ext| lower.ends_with(ext));
     is_img.then(|| path.to_string())
-}
-
-pub(crate) fn chat_chrome() -> Result<Vec<u8>, String> {
-    let (workspace_dir, git_branch) = workspace_context();
-    let mut items = Vec::new();
-    if let Some(dir) = workspace_dir {
-        let primary = match git_branch {
-            Some(branch) => format!("{dir} ({branch})"),
-            None => dir,
-        };
-        items.push(json!({ "slot": "status_primary", "text": primary }));
-        items.push(json!({ "slot": "welcome_meta", "text": primary }));
-    }
-    serde_json::to_vec(&json!({ "items": items })).map_err(|err| err.to_string())
 }
 
 pub(crate) fn chat_paste(d: &Delivery) -> Result<Vec<u8>, String> {
@@ -312,29 +243,6 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
-    }
-
-    #[test]
-    fn parse_git_head_handles_branch_and_detached() {
-        assert_eq!(
-            parse_git_head("ref: refs/heads/main\n"),
-            Some("main".into())
-        );
-        assert_eq!(parse_git_head("0123456789abcdef\n"), None);
-    }
-
-    #[test]
-    fn resolve_git_branch_walks_parents_and_worktree_gitdir() {
-        let root = temp_dir("branch");
-        let nested = root.join("crates/sub");
-        std::fs::create_dir_all(root.join(".git")).unwrap();
-        std::fs::create_dir_all(&nested).unwrap();
-        std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/dev-branch\n").unwrap();
-        assert_eq!(
-            resolve_git_branch(&nested, |p| p.to_string()),
-            Some("dev-branch".to_string())
-        );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

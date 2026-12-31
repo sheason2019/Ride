@@ -434,35 +434,6 @@ mod tests {
     }
 
     #[test]
-    fn meta_package_packs_with_zero_wasm_layers() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("preset");
-        write_module_dir(
-            &dir,
-            json!({
-                "id": "ghcr.io/sheason2019/ride-coding-agent",
-                "version": "0.4.0",
-                "protocol": PROTOCOL_VERSION,
-                "packages": [
-                    { "package": "ghcr.io/sheason2019/ride-std-agent", "version": "^0.1" }
-                ]
-            }),
-            &[],
-        );
-        let tar = pack_module_dir_to_oci_tar(&dir).expect("meta package packs");
-        let verified = load_oci_tar_bytes(&tar).expect("meta package verifies");
-        let wasm_config: crate::module::oci_contract::WasmOciConfig =
-            serde_json::from_slice(&verified.blobs[&verified.validated.config_digest]).unwrap();
-        assert!(verified.manifest.is_meta_package());
-        assert!(wasm_config.layer_digests.is_empty());
-        assert_eq!(verified.validated.layers.len(), 1);
-        assert_eq!(
-            verified.validated.layers[0].role,
-            OciLayerRole::ModuleMetadata
-        );
-    }
-
-    #[test]
     fn packing_refuses_traversal_and_symlinks() {
         let tmp = tempfile::tempdir().unwrap();
         let err = pack_module_dir_to_oci_tar(&tmp.path().join("nope")).unwrap_err();

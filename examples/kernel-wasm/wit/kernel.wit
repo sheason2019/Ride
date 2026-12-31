@@ -1,6 +1,6 @@
 package ride:kernel@0.1.2;
 
-/// Host identity and working environment (gated by `host_env`).
+/// Host node identity and path mapping.
 interface sys {
     enum node-role {
         central,
@@ -9,21 +9,22 @@ interface sys {
 
     record node-info {
         role: node-role,
+        /// Host Ride home directory (default `~/.ride`), also the default working directory.
         home-dir: string,
+        /// OS user home directory (`~`), for locating user-level config when `kernel/host/fs` is enabled.
+        user-home: string,
         /// Guest path (`/assets`) when this module declares `assets` and they
         /// are present on disk; `none` otherwise.
         assets-dir: option<string>,
-    }
-
-    record sys-env {
-        cwd: string,
         os: string,
         arch: string,
         machine-code: string,
         connect-id: string,
     }
 
-    env: func() -> sys-env;
+    /// Returns static metadata about the host node running this module.
+    info: func() -> node-info;
+
     host-fs-path: func(path: string) -> string;
     unmap-host-path: func(path: string) -> string;
 }
@@ -215,44 +216,9 @@ interface module-guest {
     start: async func(ctx: module-context) -> result<_, string>;
 }
 
-/// Sandboxed host-backed SQLite connections scoped strictly to the calling
-/// module's `/module` data directory. Requires no dangerous permissions.
-interface sqlite {
-    variant sql-value {
-        null,
-        integer(s64),
-        real(f64),
-        text(string),
-        blob(list<u8>),
-    }
-
-    record sql-row {
-        values: list<sql-value>,
-    }
-
-    record sql-result {
-        rows: list<sql-row>,
-        rows-affected: u64,
-    }
-
-    record sql-stmt {
-        sql: string,
-        params: list<sql-value>,
-    }
-
-    resource connection {
-        open: static func(path: string) -> result<connection, string>;
-        execute: func(sql: string, params: list<sql-value>) -> result<sql-result, string>;
-        execute-batch: func(sql: string) -> result<_, string>;
-        transaction: func(stmts: list<sql-stmt>) -> result<list<sql-result>, string>;
-        backup-to: func(dest-path: string) -> result<_, string>;
-    }
-}
-
 world ride-module {
     import sys;
     import process;
     import bus;
-    import sqlite;
     export module-guest;
 }

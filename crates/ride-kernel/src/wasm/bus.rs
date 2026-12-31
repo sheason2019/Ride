@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
+use std::time::{Duration, Instant};
 
 use futures::stream::BoxStream;
 use tokio::sync::{Notify, mpsc};
@@ -80,6 +81,7 @@ pub(crate) struct BusInner {
     pub(super) connect_id: String,
     pub(super) loader: OnceLock<Arc<dyn Any + Send + Sync>>,
     pub(super) broker: Arc<ApprovalBroker>,
+    pub(super) once_permits: Mutex<HashMap<(String, String), (usize, Instant)>>,
     pub(super) draining: Mutex<Vec<DrainingEntry>>,
     pub(super) observers_in_flight: Arc<AtomicUsize>,
     pub(super) observers_drained: Arc<Notify>,
@@ -198,6 +200,7 @@ impl Orchestrator {
             connect_id,
             loader: OnceLock::new(),
             broker,
+            once_permits: Mutex::default(),
             draining: Mutex::default(),
             observers_in_flight: Arc::new(AtomicUsize::new(0)),
             observers_drained: Arc::new(Notify::new()),
@@ -336,6 +339,72 @@ impl Bus {
             .lifecycle
             .keys()
             .any(|k| k.0 == id)
+    }
+
+    pub(crate) fn is_module_installing(&self, key: &ModuleKey) -> bool {
+        self.0
+            .table
+            .read()
+            .expect("orchestrator lock")
+            .lifecycle
+            .get(key)
+            == Some(&Lifecycle::Installing)
+    }
+
+    /// Grants one short-lived single-use permission permit after an interactive
+    /// `AllowOnce` response to `kernel/permissions/ensure`, so an immediate
+    /// follow-up call (`process.spawn`, clipboard, or bus RPC) does not double-prompt.
+    pub(crate) fn grant_once_permit(&self, caller: &str, channel: &str) {
+        const ONCE_PERMIT_TTL: Duration = Duration::from_secs(30);
+        const MAX_PERMITS: usize = 8;
+        let now = Instant::now();
+        let mut guard = self
+            .0
+            .once_permits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.retain(|_, (count, exp)| *count > 0 && *exp > now);
+        let entry = guard
+            .entry((caller.to_string(), channel.to_string()))
+            .or_insert((0, now + ONCE_PERMIT_TTL));
+        entry.0 = entry.0.saturating_add(1).min(MAX_PERMITS);
+        entry.1 = now + ONCE_PERMIT_TTL;
+    }
+
+    /// Consumes one live single-use permission permit matching `(caller, channel)`.
+    pub(crate) fn take_once_permit(&self, caller: &str, channel: &str) -> bool {
+        let now = Instant::now();
+        let mut guard = self
+            .0
+            .once_permits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.retain(|_, (count, exp)| *count > 0 && *exp > now);
+        let exact_key = (caller.to_string(), channel.to_string());
+        if let Some((count, _)) = guard.get_mut(&exact_key)
+            && *count > 0
+        {
+            *count -= 1;
+            if *count == 0 {
+                guard.remove(&exact_key);
+            }
+            return true;
+        }
+        let matched_key = guard
+            .keys()
+            .find(|(c, pat)| c == caller && crate::identity::channel_pattern_matches(pat, channel))
+            .cloned();
+        if let Some(key) = matched_key
+            && let Some((count, _)) = guard.get_mut(&key)
+            && *count > 0
+        {
+            *count -= 1;
+            if *count == 0 {
+                guard.remove(&key);
+            }
+            return true;
+        }
+        false
     }
 
     pub fn is_mounted(&self, id: &str) -> bool {

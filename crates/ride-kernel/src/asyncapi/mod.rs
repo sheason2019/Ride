@@ -111,6 +111,8 @@ pub struct AsyncApiOperation {
     pub optional: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub messages: Vec<RefObject>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -211,7 +213,12 @@ impl CompiledAsyncApi {
                 key: key.clone(),
                 address: ch.address.clone(),
                 pattern,
-                description: ch.description.clone().unwrap_or_default(),
+                description: ch
+                    .description
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or_default()
+                    .to_string(),
                 default_permission: ch.default_permissions.unwrap_or(DefaultPermission::Reject),
                 allow_list,
                 has_explicit_default: ch.default_permissions.is_some(),
@@ -271,8 +278,26 @@ impl CompiledAsyncApi {
         let (schema_nodes, schema_names) = compiler.finish();
         let operations = pending_ops
             .into_iter()
-            .map(
-                |(name, op, channel_idx, req_p, reply_p)| CompiledOperation {
+            .map(|(name, op, channel_idx, req_p, reply_p)| {
+                let is_auth = matches!(
+                    (op.mode, op.action),
+                    (
+                        OperationMode::Request | OperationMode::RequestStream,
+                        OperationAction::Receive
+                    ) | (
+                        OperationMode::Publish | OperationMode::Gather | OperationMode::Liveliness,
+                        OperationAction::Send
+                    )
+                );
+                let summary = non_empty_trimmed(op.description.as_deref())
+                    .or_else(|| non_empty_trimmed(op.summary.as_deref()))
+                    .or_else(|| {
+                        (!is_auth)
+                            .then(|| channels[channel_idx].description.as_str())
+                            .and_then(|s| non_empty_trimmed(Some(s)))
+                    })
+                    .unwrap_or_default();
+                CompiledOperation {
                     name: name.clone(),
                     action: op.action,
                     channel_idx,
@@ -280,11 +305,11 @@ impl CompiledAsyncApi {
                     mode: op.mode,
                     locality: op.locality,
                     optional: op.optional,
-                    summary: op.summary.clone().unwrap_or_default(),
+                    summary,
                     request_validator: req_p.finalize(&schema_nodes, &schema_names),
                     reply_validator: reply_p.finalize(&schema_nodes, &schema_names),
-                },
-            )
+                }
+            })
             .collect();
 
         Ok(Self {
@@ -356,6 +381,38 @@ impl CompiledAsyncApi {
             .map(|op| (op, &self.channels[op.channel_idx]))
             .collect()
     }
+
+    /// Returns non-blocking authoring warnings for authority channels missing a
+    /// `description` or external permission operations missing a `description` / `summary`.
+    pub fn permission_description_warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        for op in &self.operations {
+            if op.is_authority() {
+                let ch = &self.channels[op.channel_idx];
+                if ch.description.trim().is_empty() {
+                    warnings.push(format!(
+                        "authority channel `{}` (operation `{}`) is missing `description` explaining what capability it provides",
+                        op.pattern, op.name
+                    ));
+                }
+            }
+        }
+        for (op, _) in self.external_access_operations() {
+            if op.summary.trim().is_empty() {
+                warnings.push(format!(
+                    "permission `{}` (operation `{}`) is missing `description` explaining why this module needs it",
+                    op.pattern, op.name
+                ));
+            }
+        }
+        warnings
+    }
+}
+
+fn non_empty_trimmed(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 enum PendingValidator {
@@ -514,5 +571,84 @@ mod tests {
                 .validate_bytes(br#"{"models":[]}"#)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn operation_reason_falls_back_description_to_summary_to_non_authority_channel_and_warns() {
+        let spec: AsyncApiSpec = serde_json::from_value(json!({
+            "asyncapi": "3.0.0",
+            "info": { "title": "t", "version": "0.1.0" },
+            "channels": {
+                "ownRpc": {
+                    "address": "demo/rpc",
+                    "x-default-permissions": "approve"
+                },
+                "fs": {
+                    "address": "kernel/host/fs",
+                    "description": "Channel fallback reason"
+                },
+                "exec": {
+                    "address": "kernel/host/exec",
+                    "description": "Channel fallback ignored"
+                },
+                "clip": {
+                    "address": "kernel/clipboard/read",
+                    "description": "Channel fallback also ignored"
+                },
+                "missing": {
+                    "address": "peer/session/read"
+                }
+            },
+            "operations": {
+                "serveRpc": {
+                    "action": "receive",
+                    "channel": { "$ref": "#/channels/ownRpc" },
+                    "x-mode": "request"
+                },
+                "useFs": {
+                    "action": "send",
+                    "channel": { "$ref": "#/channels/fs" },
+                    "x-mode": "virtual"
+                },
+                "useExec": {
+                    "action": "send",
+                    "channel": { "$ref": "#/channels/exec" },
+                    "x-mode": "virtual",
+                    "summary": "Summary reason"
+                },
+                "useClip": {
+                    "action": "send",
+                    "channel": { "$ref": "#/channels/clip" },
+                    "x-mode": "virtual",
+                    "summary": "Summary ignored",
+                    "description": "Explicit operation description"
+                },
+                "readPeer": {
+                    "action": "send",
+                    "channel": { "$ref": "#/channels/missing" },
+                    "x-mode": "request"
+                }
+            }
+        }))
+        .unwrap();
+        let compiled = CompiledAsyncApi::compile(&spec).unwrap();
+        let reason_of = |name: &str| {
+            compiled
+                .operations
+                .iter()
+                .find(|op| op.name == name)
+                .unwrap()
+                .summary
+                .as_str()
+        };
+        assert_eq!(reason_of("useFs"), "Channel fallback reason");
+        assert_eq!(reason_of("useExec"), "Summary reason");
+        assert_eq!(reason_of("useClip"), "Explicit operation description");
+        assert_eq!(reason_of("readPeer"), "");
+
+        let warnings = compiled.permission_description_warnings();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings.iter().any(|w| w.contains("demo/rpc")));
+        assert!(warnings.iter().any(|w| w.contains("peer/session/read")));
     }
 }

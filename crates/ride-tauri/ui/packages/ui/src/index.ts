@@ -14,6 +14,7 @@ export {
   rideMotion,
 } from './lib/motion';
 export { usePrefersReducedMotion } from './hooks/usePrefersReducedMotion';
+export { isImeComposingEvent, useImeComposition } from './hooks/useImeComposition';
 export { PageTransition, type PageTransitionProps } from './components/PageTransition';
 export { ViewLayer, type ViewLayerProps } from './components/ViewLayer';
 export { RideMotionProvider } from './components/MotionProvider';

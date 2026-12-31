@@ -11,7 +11,7 @@ mod central_mouse;
 mod central_mouse_tests;
 mod central_resources;
 #[cfg(test)]
-mod central_tests;
+pub(crate) mod central_tests;
 pub mod empty;
 pub mod meta_ui;
 
@@ -19,4 +19,5 @@ pub use crate::engine::{SurfaceTheme, ThemeBrightness};
 pub use central::{
     CentralAction, CentralProbeStatus, CentralScreen, CentralSubView, DetailZone, SavedCentral,
 };
+pub(crate) use central_forms::describe_permission_zh;
 pub use empty::{EmptyAction, EmptyWorkspaceScreen};

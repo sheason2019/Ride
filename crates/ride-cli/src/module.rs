@@ -16,7 +16,7 @@ mod authoring;
 #[path = "module_permissions.rs"]
 mod permissions;
 
-use std::io::{IsTerminal, Write};
+use std::io::IsTerminal;
 
 use clap::{Args, Subcommand};
 use ride_kernel::module::{
@@ -25,8 +25,8 @@ use ride_kernel::module::{
 };
 use ride_kernel::permissions::resolve_channel_definition;
 use ride_kernel::{
-    ModuleRpcExt, PackageDependency, PermissionDecision, PermissionDefinitionView,
-    PermissionRpcExt, RidePaths, ZenohRpc,
+    ModuleRpcExt, PermissionDecision, PermissionDefinitionView, PermissionRpcExt, RidePaths,
+    ZenohRpc,
 };
 use serde_json::Value;
 
@@ -74,10 +74,10 @@ enum ModuleCommand {
         /// Approve channel permissions (slash-delimited channel path, e.g. `kernel/host/fs`; comma-separated allowed); repeatable
         #[arg(long = "approve", value_parser = parse_approve_specs)]
         approve: Vec<Vec<String>>,
-        /// Approve every declared permission without prompting (requires non-interactive stdin such as CI/scripts; interactive terminals must omit `--yes` or pass `--approve`)
+        /// Approve every declared permission after install (non-interactive dev/CI helper; modules already run in sandbox without `--yes`)
         #[arg(long)]
         yes: bool,
-        /// Install and leave it off, approving nothing yet
+        /// Install and disable the module immediately
         #[arg(long)]
         no_mount: bool,
     },
@@ -569,42 +569,43 @@ async fn install(
     yes: bool,
     no_mount: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let interactive = std::io::stdin().is_terminal();
-    ensure_yes_flag(yes, interactive)?;
+    if yes && std::io::stdin().is_terminal() {
+        return Err(
+            "`--yes` grants every declared permission; run it with a non-interactive stdin, or name specific permissions with `--approve`"
+                .into(),
+        );
+    }
     if no_mount {
         approve.clear();
     }
-    let ask_or_auto = !no_mount && approve.is_empty();
-    let initial: &[String] = if ask_or_auto { &[] } else { &approve };
     let trimmed = source.trim();
-    let report = if std::path::Path::new(source).exists() {
-        push_local_module(peer, paths, std::path::Path::new(source), initial).await?
-    } else if is_oci_spec(trimmed) && interactive && ask_or_auto {
-        let preview = peer.inspect_remote(trimmed).await?;
-        let defs = peer.list_permission_definitions().await.unwrap_or_default();
-        print_preview(&preview, &defs);
-        if !preview.permissions.is_empty() {
-            let Some(preapproved) = prompt_approvals(
-                "Download and grant permissions? [y=all, N=cancel] ",
-                &preview.permissions,
-            )?
-            else {
-                println!("cancelled");
-                return Ok(());
-            };
-            let report = peer.install_url(trimmed, &preapproved).await?;
-            print_report(&report);
-            return Ok(());
-        }
-        peer.install_url(trimmed, initial).await?
+    let mut report = if std::path::Path::new(source).exists() {
+        push_local_module(peer, paths, std::path::Path::new(source), &approve).await?
     } else if is_oci_spec(trimmed) {
-        peer.install_url(trimmed, initial).await?
+        peer.install_url(trimmed, &approve).await?
     } else {
         return Err(
             format!("`{source}` is not an existing file and not a valid OCI package spec").into(),
         );
     };
-    finish_approval(peer, report, interactive, ask_or_auto, yes).await
+    if no_mount {
+        report = peer.set_enabled(&report.id, false, &[]).await?;
+    } else if yes {
+        let all = peer.list().await?;
+        if let Some(view) = all.iter().find(|m| m.id == report.id) {
+            let grantable: Vec<String> = view
+                .required_permissions
+                .iter()
+                .filter(|g| g.decision != Some(PermissionDecision::Allow))
+                .map(|g| g.permission.clone())
+                .collect();
+            if !grantable.is_empty() {
+                report = peer.set_enabled(&report.id, true, &grantable).await?;
+            }
+        }
+    }
+    print_report(&report);
+    Ok(())
 }
 
 async fn upgrade(peer: &ZenohRpc, refresh: bool) -> Result<(), Box<dyn std::error::Error>> {
@@ -624,24 +625,10 @@ async fn upgrade(peer: &ZenohRpc, refresh: bool) -> Result<(), Box<dyn std::erro
     Ok(())
 }
 
-fn prompt_approvals(
-    prompt: &str,
-    tokens: &[String],
-) -> Result<Option<Vec<String>>, Box<dyn std::error::Error>> {
-    print!("{prompt}");
-    std::io::stdout().flush()?;
-    let mut answer = String::new();
-    std::io::stdin().read_line(&mut answer)?;
-    match answer.trim() {
-        "y" | "Y" | "yes" => Ok(Some(tokens.to_vec())),
-        _ => Ok(None),
-    }
-}
-
-fn print_pending(pending: &[String], defs: &[PermissionDefinitionView]) {
-    if !pending.is_empty() {
-        println!("    permissions: {}", pending.join(", "));
-        for permission in pending {
+fn print_declared_permissions(perms: &[String], defs: &[PermissionDefinitionView]) {
+    if !perms.is_empty() {
+        println!("    permissions: {}", perms.join(", "));
+        for permission in perms {
             match resolve_channel_definition(permission, defs) {
                 Some(def) if !def.description.is_empty() => {
                     println!("      {permission:<36} {}", def.description);
@@ -654,139 +641,6 @@ fn print_pending(pending: &[String], defs: &[PermissionDefinitionView]) {
     }
 }
 
-fn ensure_yes_flag(yes: bool, interactive: bool) -> Result<(), Box<dyn std::error::Error>> {
-    if yes && interactive {
-        return Err(
-            "`--yes` approves every declared permission; run it with a non-interactive stdin, or name them with `--approve`"
-                .into(),
-        );
-    }
-    Ok(())
-}
-
-fn find_dep_module<'a>(dep: &PackageDependency, all: &'a [ModuleView]) -> Option<&'a ModuleView> {
-    all.iter().find(|b| b.id == dep.package)
-}
-
-fn collect_pending_dependencies(root_id: &str, all: &[ModuleView]) -> Vec<ModuleView> {
-    let Some(root) = all.iter().find(|b| b.id == root_id) else {
-        return Vec::new();
-    };
-    let mut queue = std::collections::VecDeque::from([root]);
-    let mut visited = std::collections::HashSet::from([root.id.clone()]);
-    let mut pending = Vec::new();
-    while let Some(cur) = queue.pop_front() {
-        for dep in &cur.dependencies {
-            let Some(child) = find_dep_module(dep, all) else {
-                continue;
-            };
-            if !visited.insert(child.id.clone()) {
-                continue;
-            }
-            if !child.pending_permissions.is_empty() {
-                pending.push(child.clone());
-            }
-            queue.push_back(child);
-        }
-    }
-    pending
-}
-
-#[derive(Clone, Copy)]
-enum ApproveMode {
-    PrintOnly,
-    Prompt,
-    Auto,
-}
-
-async fn approve_or_print_pending(
-    peer: &ZenohRpc,
-    id: &str,
-    version: &str,
-    pending: &[String],
-    defs: &[PermissionDefinitionView],
-    mode: ApproveMode,
-) -> Result<Option<ModuleReport>, Box<dyn std::error::Error>> {
-    if pending.is_empty() {
-        return Ok(None);
-    }
-    match mode {
-        ApproveMode::Prompt => {
-            println!("{id} {version} has pending approvals:");
-            print_pending(pending, defs);
-            if let Some(selected) =
-                prompt_approvals("Grant these? Unapproved modules stay off. [y/N] ", pending)?
-            {
-                return Ok(Some(peer.set_enabled(id, true, &selected).await?));
-            }
-            Ok(None)
-        }
-        ApproveMode::Auto => {
-            eprintln!("approving without asking: {}", pending.join(" "));
-            Ok(Some(peer.set_enabled(id, true, pending).await?))
-        }
-        ApproveMode::PrintOnly => {
-            println!("{id} {version} has pending dependency approvals:");
-            print_pending(pending, defs);
-            if let Some(token) = pending.first() {
-                println!("  `ride module enable {id} --approve {token}`");
-            }
-            Ok(None)
-        }
-    }
-}
-
-async fn finish_approval(
-    peer: &ZenohRpc,
-    report: ModuleReport,
-    interactive: bool,
-    ask_or_auto: bool,
-    yes: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let defs = peer.list_permission_definitions().await.unwrap_or_default();
-    let mode = if !ask_or_auto {
-        ApproveMode::PrintOnly
-    } else if interactive {
-        ApproveMode::Prompt
-    } else if yes {
-        ApproveMode::Auto
-    } else {
-        ApproveMode::PrintOnly
-    };
-    let report = if !report.pending.is_empty() && ask_or_auto {
-        approve_or_print_pending(
-            peer,
-            &report.id,
-            &report.version,
-            &report.pending,
-            &defs,
-            mode,
-        )
-        .await?
-        .unwrap_or(report)
-    } else {
-        report
-    };
-    print_report_with_defs(&report, &defs);
-    if let Ok(all) = peer.list().await {
-        for dep in collect_pending_dependencies(&report.id, &all) {
-            if let Some(dep_report) = approve_or_print_pending(
-                peer,
-                &dep.id,
-                &dep.version,
-                &dep.pending_permissions,
-                &defs,
-                mode,
-            )
-            .await?
-            {
-                print_report_with_defs(&dep_report, &defs);
-            }
-        }
-    }
-    Ok(())
-}
-
 fn format_shells(shells: &std::collections::BTreeMap<String, String>) -> String {
     shells
         .iter()
@@ -797,16 +651,8 @@ fn format_shells(shells: &std::collections::BTreeMap<String, String>) -> String 
 
 fn print_preview(preview: &RemoteModulePreview, defs: &[PermissionDefinitionView]) {
     println!(
-        "{} {} (protocol {}, {}{})",
-        preview.id,
-        preview.version,
-        preview.protocol,
-        preview.digest,
-        if preview.is_meta {
-            ", meta-package"
-        } else {
-            ""
-        }
+        "{} {} (protocol {}, {})",
+        preview.id, preview.version, preview.protocol, preview.digest
     );
     println!(
         "  layers: {} total ({} bytes), {} to download ({} bytes)",
@@ -834,16 +680,12 @@ fn print_preview(preview: &RemoteModulePreview, defs: &[PermissionDefinitionView
         );
     }
     if !preview.permissions.is_empty() {
-        println!("  install-time approvals required:");
-        print_pending(&preview.permissions, defs);
+        println!("  declared permissions (sandboxed until granted or approved at runtime):");
+        print_declared_permissions(&preview.permissions, defs);
     }
 }
 
 pub(crate) fn print_report(report: &ModuleReport) {
-    print_report_with_defs(report, &[]);
-}
-
-fn print_report_with_defs(report: &ModuleReport, defs: &[PermissionDefinitionView]) {
     println!(
         "{} {}: {}",
         report.id,
@@ -853,25 +695,11 @@ fn print_report_with_defs(report: &ModuleReport, defs: &[PermissionDefinitionVie
         } else if report.enabled {
             "running".to_string()
         } else {
-            "installed, not running".to_string()
+            "installed, disabled".to_string()
         }
     );
-    if !report.pending.is_empty() {
-        println!("  waiting for approval:");
-        print_pending(&report.pending, defs);
-        if let Some(token) = report.pending.first() {
-            println!("  `ride module enable {} --approve {token}`", report.id);
-        }
-    }
     for warning in &report.warnings {
         println!("  warning: {warning}");
-    }
-}
-
-fn format_dep(dep: &PackageDependency) -> String {
-    match &dep.version {
-        Some(v) => format!("{}@{v}", dep.package),
-        None => dep.package.clone(),
     }
 }
 
@@ -880,33 +708,15 @@ fn print_modules(modules: &[ModuleView]) {
         println!("no modules installed");
         return;
     }
-    let mut all_defs: Vec<PermissionDefinitionView> = ride_kernel::builtin_kernel_definitions();
-    all_defs.extend(
-        modules
-            .iter()
-            .flat_map(|m| m.defined_permissions.iter().cloned()),
-    );
     for module in modules {
-        let status = if module.disabled {
+        let status = if module.disabled || !module.enabled {
             "disabled"
-        } else if module.enabled {
-            if module.is_meta {
-                "meta (enabled)"
-            } else {
-                "enabled"
-            }
-        } else if !module.pending_permissions.is_empty() {
-            "pending"
         } else {
-            "disabled"
+            "enabled"
         };
         println!("{:<40} {:<10} {status}", module.id, module.version);
         if !module.shells.is_empty() {
             println!("  shells: {}", format_shells(&module.shells));
-        }
-        if !module.dependencies.is_empty() {
-            let deps: Vec<String> = module.dependencies.iter().map(format_dep).collect();
-            println!("  dependencies: {}", deps.join(", "));
         }
         if !module.defined_permissions.is_empty() {
             let names: Vec<&str> = module
@@ -922,24 +732,8 @@ fn print_modules(modules: &[ModuleView]) {
             .filter(|g| g.decision == Some(PermissionDecision::Allow))
             .map(|g| g.permission.as_str())
             .collect();
-        if !granted.is_empty() || !module.pending_permissions.is_empty() {
-            println!(
-                "  permissions: approved: {} pending: {}",
-                if granted.is_empty() {
-                    "none".to_string()
-                } else {
-                    granted.join(",")
-                },
-                if module.pending_permissions.is_empty() {
-                    "none".to_string()
-                } else {
-                    module.pending_permissions.join(",")
-                }
-            );
-        }
-        if !module.pending_permissions.is_empty() {
-            println!("  waiting for approval:");
-            print_pending(&module.pending_permissions, &all_defs);
+        if !granted.is_empty() {
+            println!("  permissions granted: {}", granted.join(","));
         }
         match &module.source {
             ModuleSource::Oci {
@@ -979,12 +773,7 @@ mod tests {
 
     #[test]
     fn a_permission_a_manifest_could_declare_is_accepted() {
-        for name in [
-            "kernel/host/fs",
-            "kernel/host/exec",
-            "kernel/host/env",
-            "dispatch/tools/exec",
-        ] {
+        for name in ["kernel/host/fs", "kernel/host/exec", "dispatch/tools/exec"] {
             let perms = parse_approve_specs(name).expect("approve parses");
             assert_eq!(perms, vec![name]);
         }
@@ -995,32 +784,6 @@ mod tests {
             parse_approve_specs("kernel/host/fs,kernel/host/exec").expect("multi"),
             vec!["kernel/host/fs", "kernel/host/exec"]
         );
-    }
-
-    #[test]
-    fn pending_is_read_from_the_report_without_inventing_any() {
-        let report: ModuleReport = serde_json::from_value(serde_json::json!({
-            "id": "local/hello-module",
-            "version": "0.1.0",
-            "installed": true,
-            "enabled": false,
-            "pending": ["kernel/host/fs", "kernel/host/exec"],
-            "warnings": [],
-        }))
-        .expect("report decodes");
-        assert_eq!(
-            report.pending,
-            vec!["kernel/host/fs".to_string(), "kernel/host/exec".to_string()]
-        );
-        let empty: ModuleReport = serde_json::from_value(serde_json::json!({
-            "id": "local/x",
-            "version": "0.1.0",
-            "installed": true,
-            "enabled": true,
-            "warnings": [],
-        }))
-        .expect("empty report decodes");
-        assert!(empty.pending.is_empty());
     }
 
     #[test]

@@ -4,9 +4,9 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKi
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
-use ride_kernel::module::{ModuleSource, PackageDependency};
+use ride_kernel::module::ModuleSource;
 use ride_kernel::{
-    ConnectionState, ModuleSyncState, PermissionDefinitionView, PermissionGrantView,
+    ConnectionState, ModuleSyncState, OperationMode, PermissionDefinitionView, PermissionGrantView,
 };
 
 fn k(code: KeyCode) -> KeyEvent {
@@ -78,12 +78,6 @@ fn rich_module_screen() -> CentralScreen {
             enabled: true,
             disabled: false,
             explicit: true,
-            is_meta: false,
-            dependencies: vec![PackageDependency {
-                package: "local/dep".into(),
-                version: Some("0.5.0".into()),
-                optional: false,
-            }],
             defined_permissions: channels,
             required_permissions: vec![PermissionGrantView {
                 permission: "provider/llm/stream".into(),
@@ -94,9 +88,7 @@ fn rich_module_screen() -> CentralScreen {
                 optional: false,
                 in_allow_list: false,
                 decision: Some(PermissionDecision::Ask),
-                pending: false,
             }],
-            pending_permissions: vec![],
             has_wasm: true,
             has_assets: false,
             essential: false,
@@ -115,11 +107,8 @@ fn rich_module_screen() -> CentralScreen {
             enabled: true,
             disabled: false,
             explicit: false,
-            is_meta: false,
-            dependencies: vec![],
             defined_permissions: vec![],
             required_permissions: vec![],
-            pending_permissions: vec![],
             has_wasm: true,
             has_assets: false,
             essential: false,
@@ -148,29 +137,36 @@ fn module_detail_alignment_wrapping_keyboard_tiles_and_scroll() {
             .unwrap_or_else(|| panic!("missing `{needle}` in:\n{}", lines.join("\n")))
     };
 
-    let dep_t = col_of("local/dep");
-    let dep_d = col_of("v0.5.0");
     let perm_t = col_of("provider/llm/stream");
     let perm_d = col_of("Stream LLM completion deltas");
     let ch_t = col_of("agent/ext/channel-0");
     let ch_d = col_of("Receive live streaming");
     let ch_w = col_of("白名单:");
-    assert_eq!(dep_t, dep_d, "dep title and version must align");
     assert_eq!(perm_t, perm_d, "permission title and desc must align");
     assert_eq!(ch_t, ch_d, "channel title and desc must align");
     assert_eq!(ch_t, ch_w, "channel whitelist must align with title");
-    assert_eq!(dep_t, perm_t, "sections must share left column");
+    assert_eq!(perm_t, ch_t, "sections must share left column");
     let text = lines.join("\n");
+    assert!(
+        text.contains("使用的权限"),
+        "expected outbound header:\n{text}"
+    );
+    assert!(
+        text.contains("提供的权限"),
+        "expected inbound header:\n{text}"
+    );
+    assert!(
+        text.contains("默认询问"),
+        "expected human default policy:\n{text}"
+    );
     assert!(
         text.contains("ghcr.io/sheason2019/ride-std-peer")
             && text.contains("ghcr.io/sheason2019/ride-std-chat"),
         "whitelist must wrap without truncating module IDs:\n{text}"
     );
 
-    // Keyboard traversal: Actions -> Dep(0) -> Permission(0, Ask=1) -> Right (Deny=2) -> Enter.
+    // Keyboard traversal: Actions -> Permission(0, Ask=1) -> Right (Deny=2) -> Enter.
     assert_eq!(s.module_focus, ModuleDetailFocus::Actions);
-    s.handle_key(k(KeyCode::Down), true);
-    assert_eq!(s.module_focus, ModuleDetailFocus::Dep(0));
     s.handle_key(k(KeyCode::Down), true);
     assert_eq!(
         s.module_focus,
@@ -210,13 +206,11 @@ fn module_detail_alignment_wrapping_keyboard_tiles_and_scroll() {
 }
 
 #[test]
-fn module_detail_keybar_pgup_not_clickable_and_dep_badge_hovers_and_opens() {
+fn module_detail_keybar_pgup_not_clickable() {
     use crate::engine::HostMouseHit;
-    use crossterm::event::MouseButton;
 
-    let mut s = rich_module_screen();
+    let s = rich_module_screen();
     let buf = draw_buf(&s, 96, 30);
-    let lines: Vec<String> = (0..buf.area.height).map(|y| row_str(&buf, y)).collect();
 
     // PgUp/Dn keybar hint must not register a dead clickable hit target.
     let keybar_y = buf.area.height - 1;
@@ -228,37 +222,4 @@ fn module_detail_keybar_pgup_not_clickable_and_dep_badge_hovers_and_opens() {
             "PgUp/Dn must not be a clickable target"
         );
     }
-
-    // Hovering and clicking the right-hand status badge on the installed dep row
-    // must hit `module:dep:0`, highlight the badge surface, and navigate to local/dep.
-    let dep_y = lines
-        .iter()
-        .position(|l| l.contains("local/dep"))
-        .expect("local/dep row") as u16;
-    let badge_byte = lines[dep_y as usize]
-        .find("已启用")
-        .expect("dep status badge");
-    let badge_x = lines[dep_y as usize][..badge_byte].width() as u16;
-    assert_eq!(
-        s.hit_map.borrow().hit_test(badge_x, dep_y),
-        HostMouseHit::Target("module:dep:0".into())
-    );
-    let normal_bg = buf[(badge_x, dep_y)].bg;
-    s.hover_pos.set(Some((badge_x, dep_y)));
-    let hovered_buf = draw_buf(&s, 96, 30);
-    assert_ne!(
-        hovered_buf[(badge_x, dep_y)].bg,
-        normal_bg,
-        "hovering right status badge on dep row must highlight tile surface"
-    );
-    s.handle_mouse(
-        MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: badge_x,
-            row: dep_y,
-            modifiers: KeyModifiers::NONE,
-        },
-        true,
-    );
-    assert_eq!(s.detail_module_id, "local/dep");
 }

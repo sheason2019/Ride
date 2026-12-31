@@ -100,18 +100,6 @@ fn fold_machine_id(raw: &str) -> String {
     format!("{hash:032x}").chars().take(6).collect()
 }
 
-pub fn host_working_dir() -> String {
-    let cwd = std::env::current_dir()
-        .ok()
-        .map(|dir| dir.display().to_string())
-        .unwrap_or_default();
-    #[cfg(target_os = "android")]
-    if cwd.is_empty() || cwd == "/" {
-        return default_home_dir().display().to_string();
-    }
-    cwd
-}
-
 pub use crate::foundation::DEFAULT_PORT;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,7 +113,7 @@ impl Default for RidePaths {
     }
 }
 
-fn default_home_dir() -> PathBuf {
+pub(crate) fn default_home_dir() -> PathBuf {
     #[cfg(target_os = "android")]
     if let Some(dir) = android_files_dir() {
         return dir;

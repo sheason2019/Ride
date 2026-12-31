@@ -82,7 +82,7 @@ Ride 本体是轻量宿主，不捆绑固定引擎——首次打开时只需安
 
 1. 打开 **Ride**，选择 **本机**（或添加远端 Central 地址）。
 2. 进入 **模块 → 模块商店**，添加官方订阅源：`ghcr.io/sheason2019/ride-candidates`（使用预发布版本时在地址后加上 `:nightly`）。
-3. 安装 **Ride Standard Suite**（`ride-std`）及需要的扩展模块，确认权限审批后，点击 **进入服务器** 即可开始使用。
+3. 安装 **Ride Chat**（`ride-std-chat`，会自动解析安装核心依赖模块）及需要的扩展模块，确认权限审批后，点击 **进入服务器** 即可开始使用。
 
 **终端模式（CLI / 远端服务器）**
 
@@ -90,13 +90,13 @@ Ride 本体是轻量宿主，不捆绑固定引擎——首次打开时只需安
 # 1. 启动工作空间服务端（默认监听 0.0.0.0:17433，可通过 --bind / --port 自定义）
 ride central
 
-# 2. 在另一个终端中安装官方基础套件
-#    （使用预发布版本时，请为 ride-std、ride-candidates 与 ride-std-ext 加上 :nightly）
-ride module install ghcr.io/sheason2019/ride-std
+# 2. 在另一个终端中安装官方基础模块（会自动解析核心依赖）
+#    （使用预发布版本时，请为 ride-std-chat 与 ride-candidates 加上 :nightly）
+ride module install ghcr.io/sheason2019/ride-std-chat
 
-# 3. 可选：订阅官方模块商店并安装扩展套件
+# 3. 可选：订阅官方模块商店并按需安装扩展模块
 ride module candidate subscribe ghcr.io/sheason2019/ride-candidates
-ride module install ghcr.io/sheason2019/ride-std-ext
+ride module install ghcr.io/sheason2019/ride-std-ext-dispatch
 
 # 4. 启动终端聊天界面
 ride
@@ -114,7 +114,7 @@ ride
 
 | 扩展模块 | 提供的能力 |
 | --- | --- |
-| **Ride Standard Suite** | 核心聊天体验、持久化多 Agent 会话、图片附件、模型切换以及 Web 与终端双端界面（`ride-std`）。**零系统危险权限。** |
+| **Ride 核心模块** | 核心聊天体验、持久化多 Agent 会话、图片附件、模型切换以及 Web 与终端双端界面（`ride-std-chat`、`ride-std-peer`、`ride-std-agent`、`ride-std-provider`）。**零系统危险权限。** |
 | **Local Tools** | 让 Agent 跨已连接的桌面端与服务器机器读写、检索文件并执行终端命令（`ride-std-ext-dispatch`）。 |
 | **Subagents** | 多子代理协同——把并行子任务交给子代理执行，并集中查看进度与汇报结果（`ride-std-ext-subagents`）。 |
 | **MCP Bridge** | 接入外部 Model Context Protocol 工具服务（支持 `stdio` 与 Streamable HTTP）及双向收件箱（`ride-std-ext-mcp`）。 |

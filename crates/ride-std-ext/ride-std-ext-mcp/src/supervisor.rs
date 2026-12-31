@@ -435,7 +435,14 @@ async fn supervise(name: String, cfg: McpServerConfig, session_gen: u64) {
         let began = Instant::now();
         let res = match &cfg.transport {
             McpTransport::Stdio { command, args, env } => {
-                run_stdio_session(&name, &cfg, session_gen, command, args, env).await
+                if !crate::query_permission(crate::HOST_EXEC_PERMISSION, "check", false)
+                    .await
+                    .unwrap_or(false)
+                {
+                    Err("waiting for `kernel/host/exec` permission".into())
+                } else {
+                    run_stdio_session(&name, &cfg, session_gen, command, args, env).await
+                }
             }
             McpTransport::Http { url, headers } => {
                 run_http_session(&name, &cfg, session_gen, url, headers).await

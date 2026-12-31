@@ -1,24 +1,127 @@
 //! Helpers for module installation/upgrade: permission grant merging, OCI digests,
 //! and manifest inspection.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 
+use super::cas::OciAssetIndex;
+use super::distribute::resolve_module_assets_root_with_paths;
 use super::install::ModuleLoader;
 use super::oci_contract::MAX_CONFIG_BYTES;
 use super::state::{ModuleSource, ModuleState};
-use super::{
-    ModuleDirs, module_defined_permissions, module_grant_views, module_pending_permissions,
-};
+use super::{LoaderContext, ModuleDirs, module_defined_permissions, module_grant_views};
 use crate::asyncapi::{OperationAction, OperationMode};
 use crate::permissions::{
     PermissionDecision, PermissionDefinitionView, PermissionGrantView, PermissionGrants,
 };
 use crate::wasm::ModuleManifest;
+
+pub(super) type PreparedModuleWithFp = (Arc<dyn crate::wasm::BusModule>, String);
+
+pub(super) struct PrepareJob {
+    pub(super) id: String,
+    pub(super) code_dir: PathBuf,
+    pub(super) manifest: ModuleManifest,
+    pub(super) grants: PermissionGrants,
+}
+
+/// Compiles a batch of WASM modules in parallel across a bounded worker pool
+/// (never spawning more threads than `available_parallelism()`).
+pub(super) fn prepare_jobs_parallel(
+    context: &LoaderContext,
+    jobs: Vec<PrepareJob>,
+) -> HashMap<String, Result<Option<PreparedModuleWithFp>, String>> {
+    if jobs.is_empty() {
+        return HashMap::new();
+    }
+    if jobs.len() == 1 {
+        let job = jobs.into_iter().next().unwrap();
+        let res =
+            prepare_one_module_with_context(context, &job.code_dir, &job.manifest, &job.grants);
+        return HashMap::from([(job.id, res)]);
+    }
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(jobs.len())
+        .max(1);
+    let queue = Mutex::new(VecDeque::from(jobs));
+    let results = Mutex::new(HashMap::new());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let queue = &queue;
+            let results = &results;
+            scope.spawn(move || {
+                loop {
+                    let next = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+                    let Some(job) = next else {
+                        break;
+                    };
+                    let res = prepare_one_module_with_context(
+                        context,
+                        &job.code_dir,
+                        &job.manifest,
+                        &job.grants,
+                    );
+                    results
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(job.id, res);
+                }
+            });
+        }
+    });
+    results.into_inner().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(super) fn prepare_one_module_with_context(
+    context: &LoaderContext,
+    code: &Path,
+    module: &ModuleManifest,
+    grants: &PermissionGrants,
+) -> Result<Option<PreparedModuleWithFp>, String> {
+    let Some(wasm) = module.wasm.as_deref() else {
+        return Ok(None);
+    };
+    let oci_index = OciAssetIndex::load(code);
+    let resolved_assets =
+        resolve_module_assets_root_with_paths(&context.paths, code, module, oci_index.as_ref())?;
+    let assets_dir = resolved_assets.as_ref().map(|(dir, _)| dir.clone());
+    let assets_sha = resolved_assets.as_ref().map(|(_, sha)| sha.as_str());
+    let effective = module.effective_grants(grants);
+    let module_ctx = context.module_context(&module.id, assets_dir, &effective);
+    let path = code.join(wasm);
+    let (prepared, wasm_sha) = if let Some(blob) =
+        oci_index.as_ref().and_then(|idx| idx.wasm_blob.as_ref())
+    {
+        let prepared = context.runtime.prepare_module_cached(
+            module.clone(),
+            module_ctx,
+            &blob.sha256,
+            || std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display())),
+        )?;
+        (prepared, blob.sha256.clone())
+    } else {
+        let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+        let wasm_sha = super::sha256_hex(&bytes);
+        let prepared =
+            context
+                .runtime
+                .prepare_module_cached(module.clone(), module_ctx, &wasm_sha, || Ok(bytes))?;
+        (prepared, wasm_sha)
+    };
+    let fp = ModuleLoader::module_fingerprint_with_sha(module, &wasm_sha, assets_sha)?;
+    Ok(Some((
+        Arc::new(prepared) as Arc<dyn crate::wasm::BusModule>,
+        fp,
+    )))
+}
 
 /// Kernel-authoritative dry-run inspection result for a candidate `module.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,7 +132,6 @@ pub(super) struct ManifestInspection {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub shells: BTreeMap<String, String>,
     pub essential: bool,
-    pub is_meta: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wasm: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -38,8 +140,6 @@ pub(super) struct ManifestInspection {
     pub defined_permissions: Vec<PermissionDefinitionView>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_permissions: Vec<PermissionGrantView>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pending_permissions: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub authority_conflicts: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -347,18 +447,6 @@ fn diagnose_unmounted_module(loader: &ModuleLoader, canonical: &str, fallback: &
         if state.disabled {
             return format!("module `{canonical}` is disabled");
         }
-        if let Ok(manifest) = loader.installed_manifest(&dirs) {
-            let all_defs = loader
-                .list_permission_definitions()
-                .unwrap_or_else(|_| crate::permissions::builtin_kernel_definitions());
-            let pending = module_pending_permissions(&manifest, &state, &all_defs);
-            if !pending.is_empty() {
-                return format!(
-                    "module `{canonical}` is awaiting user approval for permissions: {}",
-                    pending.join(", ")
-                );
-            }
-        }
         if let Some(err) = state.last_error {
             return format!("module `{canonical}` failed to start on central: {err}");
         }
@@ -610,7 +698,6 @@ pub(super) fn inspect_manifest(
     all_defs.extend(defined_permissions.clone());
 
     let required_permissions = module_grant_views(&manifest, &provisional, &all_defs);
-    let pending_permissions = module_pending_permissions(&manifest, &provisional, &all_defs);
     let authority_conflicts = collect_authority_conflicts(loader, &manifest);
     let records = loader.scan_module_records();
     let refs: Vec<(&ModuleState, Option<&ModuleManifest>)> =
@@ -623,12 +710,10 @@ pub(super) fn inspect_manifest(
         protocol: manifest.protocol.clone(),
         shells: manifest.shells.clone(),
         essential: manifest.essential,
-        is_meta: manifest.is_meta_package(),
         wasm: manifest.wasm.clone(),
         assets: manifest.normalized_assets(),
         defined_permissions,
         required_permissions,
-        pending_permissions,
         authority_conflicts,
         compatibility_warnings,
     })

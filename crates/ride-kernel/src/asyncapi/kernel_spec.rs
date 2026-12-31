@@ -8,9 +8,11 @@ use super::{ChannelLocality, DefaultPermission, OperationMode};
 use crate::foundation::{
     KERNEL_CONFIG_CHANGED_CHANNEL, KERNEL_CONFIG_PREFIX, KERNEL_CONFIG_RELOAD_CHANNEL,
     KERNEL_FLUSH_CHANNEL, KERNEL_MODULES_CHANNEL, KERNEL_MODULES_INSTALL_CHANNEL, KERNEL_ORIGIN,
-    KERNEL_PERMISSIONS_CHANNEL, KERNEL_PERMISSIONS_PENDING_CHANNEL, KERNEL_STATE_CHANGED_CHANNEL,
-    KERNEL_STATE_READ_CHANNEL, KERNEL_STATE_WRITE_PREFIX, LINK_UP_CHANNEL, VIRTUAL_CLIPBOARD_READ,
-    VIRTUAL_CLIPBOARD_WRITE, VIRTUAL_HOST_ENV, VIRTUAL_HOST_EXEC, VIRTUAL_HOST_FS,
+    KERNEL_PERMISSIONS_CHANNEL, KERNEL_PERMISSIONS_ENSURE_CHANNEL,
+    KERNEL_PERMISSIONS_GUIDE_CHANNEL, KERNEL_PERMISSIONS_PENDING_CHANNEL,
+    KERNEL_STATE_CHANGED_CHANNEL, KERNEL_STATE_READ_CHANNEL, KERNEL_STATE_WRITE_PREFIX,
+    LINK_UP_CHANNEL, VIRTUAL_CLIPBOARD_READ, VIRTUAL_CLIPBOARD_WRITE, VIRTUAL_HOST_EXEC,
+    VIRTUAL_HOST_FS,
 };
 use crate::identity::channel_pattern_matches;
 use crate::shared_config::is_reserved_section;
@@ -63,6 +65,7 @@ pub fn is_local_only_builtin(channel: &str) -> bool {
             | KERNEL_STATE_READ_CHANNEL
             | KERNEL_STATE_CHANGED_CHANNEL
             | KERNEL_CONFIG_CHANGED_CHANNEL
+            | KERNEL_PERMISSIONS_ENSURE_CHANNEL
             | LINK_UP_CHANNEL
     ) || channel.starts_with("kernel/state/")
 }
@@ -86,14 +89,6 @@ pub fn builtin_kernel_rules() -> Vec<BuiltinChannelRule> {
             DefaultPermission::Approve,
             Vec::new(),
             "Run host processes (process.spawn)",
-        ),
-        BuiltinChannelRule::new(
-            VIRTUAL_HOST_ENV,
-            OperationMode::Virtual,
-            ChannelLocality::Local,
-            DefaultPermission::Approve,
-            Vec::new(),
-            "Read host environment variables and working directory",
         ),
         BuiltinChannelRule::new(
             VIRTUAL_CLIPBOARD_READ,
@@ -222,6 +217,22 @@ pub fn builtin_kernel_rules() -> Vec<BuiltinChannelRule> {
             DefaultPermission::Reject,
             Vec::new(),
             "Host-only pending approval broadcast",
+        ),
+        BuiltinChannelRule::new(
+            KERNEL_PERMISSIONS_ENSURE_CHANNEL,
+            OperationMode::Request,
+            ChannelLocality::Local,
+            DefaultPermission::Allow,
+            Vec::new(),
+            "Check or request a declared permission for the calling module",
+        ),
+        BuiltinChannelRule::new(
+            KERNEL_PERMISSIONS_GUIDE_CHANNEL,
+            OperationMode::Publish,
+            ChannelLocality::Any,
+            DefaultPermission::Reject,
+            Vec::new(),
+            "Host-only permission settings guidance broadcast",
         ),
         BuiltinChannelRule::new(
             "tauri/ext/entries",

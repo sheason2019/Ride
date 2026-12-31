@@ -13,7 +13,6 @@ pub mod channels {
     pub const DISPATCH_MACHINES_ONLINE: &str = "dispatch/machines/online";
     pub const DISPATCH_REMOTE_EXECUTE: &str = "dispatch/remote/execute";
     pub const PEER_EXT_CHANGED: &str = "peer/ext/changed";
-    pub const PEER_EXT_CHROME: &str = "peer/ext/chrome";
     pub const PEER_EXT_DECORATE_ROW: &str = "peer/ext/decorate-row";
     pub const PEER_EXT_PASTE: &str = "peer/ext/paste";
     pub const PEER_EXT_PROMPT_INGEST: &str = "peer/ext/prompt-ingest";

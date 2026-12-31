@@ -10,7 +10,14 @@ import {
 } from 'react';
 import { ArrowUp, ImagePlus, Square, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { IconButton, Tooltip, TooltipContent, TooltipTrigger, cn } from '@ride/ui';
+import {
+  IconButton,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+  cn,
+  useImeComposition,
+} from '@ride/ui';
 import { ResolvedMediaImg } from '../shared/useMediaUrl';
 import type { ModelView, SlashCommand, TokenMeter } from '../shared/types';
 import { ContextIndicator } from './ContextIndicator';
@@ -88,6 +95,7 @@ export function Composer({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [slashIndex, setSlashIndex] = useState(0);
   const [dragging, setDragging] = useState(false);
+  const { compositionProps, isComposingKeyDown } = useImeComposition();
 
   const slashPrefix = useMemo(() => {
     if (!value.startsWith('/') || value.includes('\n') || value.includes(' ')) {
@@ -181,7 +189,7 @@ export function Composer({
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing) return;
+    if (isComposingKeyDown(e)) return;
 
     if (e.key === 'Escape' && busy) {
       e.preventDefault();
@@ -332,6 +340,7 @@ export function Composer({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onPaste={handlePaste}
+          {...compositionProps}
           onKeyDown={handleKeyDown}
           placeholder={placeholder ?? t('messagePlaceholder')}
           className="max-h-[180px] min-h-7 w-full resize-none overflow-y-auto border-0 bg-transparent px-1 py-0.5 text-base leading-normal text-foreground outline-none placeholder:text-muted-foreground"

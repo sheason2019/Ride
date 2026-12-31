@@ -8,6 +8,8 @@ import {
   type ModuleToHostMessage,
   type NavigateAppOptions,
   type NavigationStateSnapshot,
+  type PermissionEnsureOptions,
+  type PermissionEnsureResult,
   type RideShellPreferences,
   type RideThemeSnapshot,
   type SystemInsets,
@@ -35,6 +37,12 @@ export interface ModuleFrameHostActions {
   goBack?: () => Promise<void>;
   setTheme?: (theme: ThemePreference) => Promise<RideShellPreferences | void>;
   setLocale?: (locale: LocalePreference) => Promise<RideShellPreferences | void>;
+  ensurePermission?: (
+    moduleId: string,
+    permission: string,
+    options?: PermissionEnsureOptions,
+  ) => Promise<PermissionEnsureResult>;
+  openPermissionSettings?: (moduleId: string, permission?: string) => Promise<void>;
 }
 
 export interface ModuleFrameProps {
@@ -131,6 +139,8 @@ export function ModuleFrame({
   const [loadedFrameKey, setLoadedFrameKey] = useState<string | null>(null);
   const [guestCanHandleBack, setGuestCanHandleBack] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const frameKeyRef = useRef(frameKey);
+  frameKeyRef.current = frameKey;
   const frameLoadedRef = useRef(false);
   const lastPushedInsetsRef = useRef<string | null>(null);
   const hostRef = useRef(host);
@@ -313,6 +323,54 @@ export function ModuleFrame({
           prefsRef.current = next;
           return next;
         }
+        case 'permissions:check': {
+          const p = (payload ?? {}) as { permission?: unknown };
+          if (typeof p.permission !== 'string' || !p.permission.trim()) {
+            throw new Error('Invalid permission');
+          }
+          if (!actions?.ensurePermission) {
+            throw new Error('Host permission queries are unavailable');
+          }
+          return actions.ensurePermission(mod.id, p.permission.trim(), { mode: 'check' });
+        }
+        case 'permissions:ensure': {
+          const p = (payload ?? {}) as {
+            permission?: unknown;
+            mode?: unknown;
+            detail?: unknown;
+            guide?: unknown;
+          };
+          if (typeof p.permission !== 'string' || !p.permission.trim()) {
+            throw new Error('Invalid permission');
+          }
+          if (!actions?.ensurePermission) {
+            throw new Error('Host permission queries are unavailable');
+          }
+          return actions.ensurePermission(mod.id, p.permission.trim(), {
+            mode: p.mode === 'check' ? 'check' : 'ensure',
+            ...(typeof p.detail === 'string' ? { detail: p.detail } : {}),
+            ...(p.guide === true ? { guide: true } : {}),
+          });
+        }
+        case 'permissions:openSettings': {
+          const p = (payload ?? {}) as { permission?: unknown; moduleId?: unknown };
+          const targetModuleId =
+            typeof p.moduleId === 'string' && p.moduleId.trim() ? p.moduleId.trim() : mod.id;
+          const permission =
+            typeof p.permission === 'string' && p.permission.trim()
+              ? p.permission.trim()
+              : undefined;
+          if (actions?.openPermissionSettings) {
+            await actions.openPermissionSettings(targetModuleId, permission);
+          } else {
+            const base = `/central/modules/${encodeURIComponent(targetModuleId)}`;
+            const route = permission
+              ? `${base}?permission=${encodeURIComponent(permission)}`
+              : base;
+            await actions?.navigateApp?.(route);
+          }
+          return null;
+        }
         case 'layout:getInsets':
           return {
             insets: normalizeSystemInsets(getViewportInsetsSnapshot()),
@@ -335,6 +393,9 @@ export function ModuleFrame({
       if (!data || typeof data !== 'object' || typeof data.type !== 'string') return;
       if (data.type === 'ride:ready') {
         frameLoadedRef.current = true;
+        if (frameKeyRef.current) {
+          setLoadedFrameKey(frameKeyRef.current);
+        }
         pushEnv();
         return;
       }
@@ -374,6 +435,42 @@ export function ModuleFrame({
     return () => window.removeEventListener('message', onMessage);
   }, [mod, pushEnv]);
 
+  const loaded = loadedFrameKey === frameKey;
+  const shown = Boolean(mod && frameKey && src && active && loaded);
+
+  // Cross-origin iframes loaded while hidden inside macOS WKWebView can defer
+  // committing their GPU backing layer until a geometry/compositor tick fires.
+  useEffect(() => {
+    if (!shown || typeof document === 'undefined' || typeof requestAnimationFrame === 'undefined') {
+      return undefined;
+    }
+    let rafId = 0;
+    const nudgeFramePaint = () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        const iframe = iframeRef.current;
+        if (!iframe) return;
+        iframe.style.transform = 'translateZ(0)';
+        void iframe.offsetHeight;
+        iframe.style.transform = '';
+      });
+    };
+    nudgeFramePaint();
+    const onForeground = () => {
+      if (document.visibilityState === 'visible') {
+        nudgeFramePaint();
+      }
+    };
+    document.addEventListener('visibilitychange', onForeground);
+    window.addEventListener('focus', onForeground);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', onForeground);
+      window.removeEventListener('focus', onForeground);
+    };
+  }, [shown, frameKey]);
+
   if (!mod || !frameKey) {
     return null;
   }
@@ -392,8 +489,6 @@ export function ModuleFrame({
     );
   }
 
-  const loaded = loadedFrameKey === frameKey;
-
   return (
     <div
       data-testid="module-frame-host"
@@ -402,7 +497,7 @@ export function ModuleFrame({
         className,
       )}
     >
-      <ViewLayer active={active} shown={active && loaded} testId={`module-frame-slot-${mod.storage_key}`}>
+      <ViewLayer active={active} shown={shown} testId={`module-frame-slot-${mod.storage_key}`}>
         <iframe
           key={frameKey}
           ref={iframeRef}
@@ -417,7 +512,7 @@ export function ModuleFrame({
             pushEnv();
           }}
           className="h-full min-h-0 w-full flex-1 border-0 bg-transparent"
-          style={{ backgroundColor: 'transparent' }}
+          style={{ backgroundColor: 'transparent', colorScheme: themeSnapshot.mode }}
         />
       </ViewLayer>
     </div>

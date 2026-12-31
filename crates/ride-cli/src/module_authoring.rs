@@ -274,7 +274,8 @@ pub fn check_local_dir(
     } else {
         Some(pack_module_dir_to_oci_tar_with_digest_and_cache(dir, Some(&cache_dir))?.1)
     };
-    let warnings = ModuleManifest::unknown_top_level_field_warnings(&bundled.json);
+    let mut warnings = ModuleManifest::unknown_top_level_field_warnings(&bundled.json);
+    warnings.extend(manifest.permission_description_warnings());
     Ok((
         json!({
             "ok": true,
@@ -282,7 +283,6 @@ pub fn check_local_dir(
             "version": manifest.version,
             "protocol": manifest.protocol,
             "shells": manifest.shells,
-            "is_meta": manifest.is_meta_package(),
             "has_license_file": license_info.is_some(),
             "license": license_info.as_ref().and_then(|l| l.license.as_deref()),
             "manifest_digest": manifest_digest,
@@ -660,6 +660,55 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&tmp);
         let _ = std::fs::remove_dir_all(&tmp_home);
+    }
+
+    #[test]
+    fn check_local_dir_warns_on_missing_permission_descriptions_without_failing() {
+        let tmp = std::env::temp_dir().join(format!(
+            "ride-cli-check-perm-desc-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let paths = RidePaths::new(tmp.join("home"));
+        let mod_dir = tmp.join("mod");
+        std::fs::create_dir_all(&mod_dir).unwrap();
+        std::fs::write(
+            mod_dir.join("module.json"),
+            r##"{
+                "id": "local/undocumented",
+                "version": "0.1.0",
+                "protocol": "0.1.2",
+                "wasm": "demo.wasm",
+                "asyncapi": {
+                    "asyncapi": "3.0.0",
+                    "info": { "title": "demo", "version": "0.1.0" },
+                    "channels": {
+                        "rpc": { "address": "demo/rpc", "x-default-permissions": "approve" },
+                        "fs": { "address": "kernel/host/fs" }
+                    },
+                    "operations": {
+                        "serve": { "action": "receive", "channel": { "$ref": "#/channels/rpc" }, "x-mode": "request" },
+                        "useFs": { "action": "send", "channel": { "$ref": "#/channels/fs" }, "x-mode": "virtual" }
+                    }
+                }
+            }"##,
+        )
+        .unwrap();
+        let (report, _) = check_local_dir(&paths, &mod_dir, true).unwrap();
+        assert_eq!(report["ok"].as_bool(), Some(true));
+        let warnings: Vec<&str> = report["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings.iter().any(|w| w.contains("demo/rpc")));
+        assert!(warnings.iter().any(|w| w.contains("kernel/host/fs")));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

@@ -167,7 +167,7 @@
             }
         }
 
-        $ModuleRef = if ($Tag -like '*-*') { "ghcr.io/sheason2019/ride-std:nightly" } else { "ghcr.io/sheason2019/ride-std" }
+        $ModuleRef = if ($Tag -like '*-*') { "ghcr.io/sheason2019/ride-std-chat:nightly" } else { "ghcr.io/sheason2019/ride-std-chat" }
         Write-Host ""
         Write-Host "Next steps:"
         Write-Host "  ride central                              # start local Central"

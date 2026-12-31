@@ -75,11 +75,7 @@ async fn install_and_wait_label(
     expected_label: &str,
 ) {
     let report = peer.modules_install(archive, &[]).await.unwrap();
-    if !report.pending.is_empty() {
-        peer.modules_set_enabled(&report.id, true, &report.pending)
-            .await
-            .unwrap();
-    }
+    assert!(report.enabled, "module mounts immediately: {report:?}");
     wait_until(Duration::from_secs(30), || {
         host.sync_from_peer();
         host.router.routes.iter().any(|r| r.label == expected_label)
@@ -100,18 +96,16 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
     let mut host = make_host(peer.clone(), registry);
     let archive_v1 = build_alpha_tar("0.1.0", &wasm_v1, "Page A");
     let beta_v1 = build_beta_tar("0.1.0", &wasm_v1);
-    let report_alpha = peer.modules_install(archive_v1.clone(), &[]).await.unwrap();
-    if !report_alpha.pending.is_empty() {
-        peer.modules_set_enabled(&report_alpha.id, true, &report_alpha.pending)
-            .await
-            .unwrap();
-    }
+    let report_alpha = peer
+        .modules_install(
+            archive_v1.clone(),
+            &["kernel/state/write/shared.status".into()],
+        )
+        .await
+        .unwrap();
+    assert!(report_alpha.enabled);
     let report_beta = peer.modules_install(beta_v1, &[]).await.unwrap();
-    if !report_beta.pending.is_empty() {
-        peer.modules_set_enabled(&report_beta.id, true, &report_beta.pending)
-            .await
-            .unwrap();
-    }
+    assert!(report_beta.enabled);
     wait_until(Duration::from_secs(30), || {
         host.sync_from_peer();
         peer.current_modules().len() >= 2 && host.router.has_modules()

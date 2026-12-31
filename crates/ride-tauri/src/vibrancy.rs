@@ -60,7 +60,7 @@ pub fn platform_window_effects() -> Option<WindowEffectsConfig> {
     {
         Some(
             EffectsBuilder::new()
-                .effect(Effect::HudWindow)
+                .effect(Effect::UnderWindowBackground)
                 .state(EffectState::Active)
                 .radius(14.0)
                 .build(),
@@ -317,6 +317,10 @@ mod macos_fullscreen {
             }
             if let Some(win) = will_enter_handle.get_webview_window("main") {
                 restore_traffic_lights_immediately(&win);
+                // Switch the WebView canvas to its opaque fullscreen material
+                // *before* macOS lifts the window onto a black fullscreen Space,
+                // avoiding the grey-to-white jump when `DidEnterFullScreen` lands.
+                let _ = win.eval("document.documentElement.dataset.fullscreen = 'true';");
             }
         });
         // SAFETY: `will_enter_block` is a `Send`-safe `RcBlock` matching AppKit's notification
@@ -426,8 +430,8 @@ mod tests {
 
         #[cfg(target_os = "macos")]
         {
-            let cfg = effects.expect("macOS should configure HudWindow vibrancy");
-            assert_eq!(cfg.effects, vec![Effect::HudWindow]);
+            let cfg = effects.expect("macOS should configure UnderWindowBackground vibrancy");
+            assert_eq!(cfg.effects, vec![Effect::UnderWindowBackground]);
             assert_eq!(cfg.state, Some(EffectState::Active));
             assert_eq!(cfg.radius, Some(14.0));
             assert!(native_vibrancy_supported());

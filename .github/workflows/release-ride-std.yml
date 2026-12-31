@@ -169,9 +169,7 @@ jobs:
           const needsUi = manifests.some((m) => Boolean(m.cfg.uiTarget));
           const wasmModules = [
             ...new Set(
-              modules
-                .filter((name) => !MODULE_CONFIGS[name].meta)
-                .flatMap((name) => [name, ...(MODULE_CONFIGS[name].extraWasmCrates ?? [])]),
+              modules.flatMap((name) => [name, ...(MODULE_CONFIGS[name].extraWasmCrates ?? [])]),
             ),
           ];
           const publishCatalog = target === "all" && channel !== "staging";

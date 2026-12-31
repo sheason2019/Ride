@@ -19,10 +19,6 @@
         "address": "kernel/host/exec",
         "description": "Run shell commands on the connected machine"
       },
-      "kernelHostEnv": {
-        "address": "kernel/host/env",
-        "description": "Inspect working directory and environment variables for tools"
-      },
       "agentExtToolCatalog": {
         "address": "agent/ext/tool-catalog",
         "messages": {
@@ -113,9 +109,6 @@
           }
         }
       },
-      "peerExtChrome": {
-        "address": "peer/ext/chrome"
-      },
       "peerExtPaste": {
         "address": "peer/ext/paste",
         "description": "Read a pasted local image file path for the TUI composer",
@@ -171,15 +164,6 @@
         "x-locality": "local",
         "summary": "Run shell commands on the connected machine"
       },
-      "useHostEnv": {
-        "action": "send",
-        "channel": {
-          "$ref": "#/channels/kernelHostEnv"
-        },
-        "x-mode": "virtual",
-        "x-locality": "local",
-        "summary": "Inspect working directory and environment variables for tools"
-      },
       "onToolCatalog": {
         "action": "receive",
         "channel": {
@@ -187,6 +171,7 @@
         },
         "x-mode": "gather",
         "x-locality": "local",
+        "description": "Advertise local and remote filesystem, search, and bash tools to agents",
         "messages": [
           {
             "$ref": "#/channels/agentExtToolCatalog/messages/request"
@@ -233,6 +218,7 @@
         },
         "x-mode": "request",
         "x-locality": "local",
+        "description": "Stream live stdout and stderr output while shell commands are running",
         "x-optional": true,
         "messages": [
           {
@@ -247,6 +233,7 @@
         },
         "x-mode": "gather",
         "x-locality": "local",
+        "description": "Preserve connected machine and workspace context when conversation history compacts",
         "messages": [
           {
             "$ref": "#/channels/agentExtCompactionFacts/messages/request"
@@ -270,6 +257,7 @@
         },
         "x-mode": "gather",
         "x-locality": "local",
+        "description": "Inject connected machine list and project instruction files into the agent system prompt",
         "messages": [
           {
             "$ref": "#/channels/agentExtInstruction/messages/request"
@@ -293,6 +281,7 @@
         },
         "x-mode": "gather",
         "x-locality": "local",
+        "description": "Annotate outgoing prompts with the active peer machine identity",
         "messages": [
           {
             "$ref": "#/channels/peerExtPromptIngest/messages/request"
@@ -309,14 +298,6 @@
           ]
         }
       },
-      "onChrome": {
-        "action": "receive",
-        "channel": {
-          "$ref": "#/channels/peerExtChrome"
-        },
-        "x-mode": "gather",
-        "x-locality": "local"
-      },
       "servePaste": {
         "action": "receive",
         "channel": {
@@ -331,7 +312,8 @@
           "$ref": "#/channels/peerExtDecorateRow"
         },
         "x-mode": "gather",
-        "x-locality": "local"
+        "x-locality": "local",
+        "description": "Format Dispatch tool call summaries and command output in conversation rows"
       },
       "notifyPeerChanged": {
         "action": "send",
@@ -340,6 +322,7 @@
         },
         "x-mode": "request",
         "x-locality": "local",
+        "description": "Refresh workspace chrome when Dispatch machines connect or disconnect",
         "x-optional": true
       },
       "declareOnline": {

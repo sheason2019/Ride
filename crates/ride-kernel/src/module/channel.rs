@@ -8,17 +8,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, watch};
 use zenoh::pubsub::Subscriber;
-use zenoh::sample::Locality;
 
 use crate::identity::parse_channel_pattern;
 use crate::module::{
     BatchInstallReport, CandidateCatalogSnapshot, CandidateSourceView, GcReport,
     MAX_MODULE_ARTIFACT_BYTES, ModuleReport, ModuleView, PeerModuleManifest, RemoteModulePreview,
 };
-use crate::wasm::{
-    Bus, KernelError, ModuleKey, RequestNode, RequestOptions, ZenohGuard, run_zenoh_sync,
-};
-use crate::zenoh_proto::{WirePubMeta, bus_pub_key};
+use crate::wasm::{Bus, KernelError, ModuleKey, RequestNode, RequestOptions, ZenohGuard};
+use crate::zenoh_proto::subscribe_host_pub;
 
 pub const MODULES_CHANNEL: &str = "kernel/modules";
 pub const MODULES_INSTALL_CHANNEL: &str = "kernel/modules/install";
@@ -187,43 +184,14 @@ impl ModuleChannelState {
     pub(crate) fn new(bus: &Bus) -> Self {
         let (modules, _) = watch::channel(None);
         let (changes, _) = broadcast::channel(64);
-        let sub = bus_pub_key(MODULES_CHANNEL).ok().and_then(|key| {
-            let session = bus.session().clone();
-            let allowed_origin = match bus.role() {
-                crate::wasm::NodeRole::Central => Locality::SessionLocal,
-                crate::wasm::NodeRole::Peer => Locality::Any,
-            };
-            let modules_tx = modules.clone();
-            let changes_tx = changes.clone();
-            run_zenoh_sync(async move {
-                session
-                    .declare_subscriber(&key)
-                    .allowed_origin(allowed_origin)
-                    .callback(move |sample| {
-                        let Some(att) = sample.attachment() else {
-                            return;
-                        };
-                        let Ok(meta) = serde_json::from_slice::<WirePubMeta>(&att.to_bytes())
-                        else {
-                            return;
-                        };
-                        if !ModuleKey::new(&meta.caller).is_host() {
-                            return;
-                        }
-                        let Ok(notice) = serde_json::from_slice::<ModuleChangeNotice>(
-                            &sample.payload().to_bytes(),
-                        ) else {
-                            return;
-                        };
-                        let next_modules = notice.modules.clone();
-                        let _ = changes_tx.send(notice);
-                        modules_tx.send_replace(Some(next_modules));
-                    })
-                    .await
-                    .ok()
-                    .map(ZenohGuard::new)
-            })
-        });
+        let modules_tx = modules.clone();
+        let changes_tx = changes.clone();
+        let sub =
+            subscribe_host_pub::<ModuleChangeNotice, _>(bus, MODULES_CHANNEL, move |notice| {
+                let next_modules = notice.modules.clone();
+                let _ = changes_tx.send(notice);
+                modules_tx.send_replace(Some(next_modules));
+            });
         Self {
             modules,
             changes,
@@ -1245,8 +1213,9 @@ mod tests {
         let info = super::super::install_helpers::inspect_manifest(&loader, &candidate).unwrap();
         assert_eq!(info.id, "local/candidate-mod");
         assert!(
-            info.pending_permissions
-                .contains(&"kernel/modules".to_string())
+            info.required_permissions
+                .iter()
+                .any(|g| g.permission == "kernel/modules")
         );
         assert!(
             info.authority_conflicts

@@ -313,27 +313,6 @@ fn module_checks_for(version: &Value, local_protocol: &str, local_version: &str)
             ));
             continue;
         }
-        let pending: Vec<String> = module["pending_permissions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_string)
-            .collect();
-        if !pending.is_empty() {
-            checks.push(Check::warn(
-                "modules",
-                format!(
-                    "{name}: installed, waiting for approval of {}",
-                    pending.join(", ")
-                ),
-                format!(
-                    "`ride module enable {name} --approve {}`",
-                    pending.join(" --approve ")
-                ),
-            ));
-            continue;
-        }
         if let Some(warn_check) =
             module_warning_check(name, enabled, &contract_warnings, &compat_warnings)
         {
@@ -583,21 +562,6 @@ mod tests {
                 .iter()
                 .any(|check| check.id == "mounted" && check.level == Level::Warn)
         );
-    }
-
-    #[test]
-    fn a_module_waiting_for_approval_warns_rather_than_fails() {
-        let version = json!({
-            "modules": [{
-                "id": "local/hello", "version": "0.1.0", "enabled": false,
-                "pending_permissions": ["kernel/host/fs"],
-            }],
-        });
-        let checks = module_checks(&version);
-        assert_eq!(checks.len(), 1);
-        assert_eq!(checks[0].level, Level::Warn);
-        let next = checks[0].next.as_deref().unwrap_or("");
-        assert!(next.contains("--approve kernel/host/fs"), "{next}");
     }
 
     #[test]

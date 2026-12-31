@@ -461,6 +461,48 @@ pub(crate) fn run_zenoh_sync<T: Send + 'static>(
     }
 }
 
+/// Subscribes to a host-published JSON channel on the Zenoh bus, ignoring
+/// non-host senders and malformed payloads.
+pub(crate) fn subscribe_host_pub<T, F>(
+    bus: &crate::wasm::Bus,
+    channel: &str,
+    on_msg: F,
+) -> Option<ZenohGuard<zenoh::pubsub::Subscriber<()>>>
+where
+    T: serde::de::DeserializeOwned + Send + 'static,
+    F: Fn(T) + Send + Sync + 'static,
+{
+    let key = bus_pub_key(channel).ok()?;
+    let session = bus.session().clone();
+    let allowed_origin = match bus.role() {
+        crate::wasm::NodeRole::Central => zenoh::sample::Locality::SessionLocal,
+        crate::wasm::NodeRole::Peer => zenoh::sample::Locality::Any,
+    };
+    run_zenoh_sync(async move {
+        session
+            .declare_subscriber(&key)
+            .allowed_origin(allowed_origin)
+            .callback(move |sample| {
+                let Some(att) = sample.attachment() else {
+                    return;
+                };
+                let Ok(meta) = serde_json::from_slice::<WirePubMeta>(&att.to_bytes()) else {
+                    return;
+                };
+                if !crate::wasm::ModuleKey::new(&meta.caller).is_host() {
+                    return;
+                }
+                let Ok(msg) = serde_json::from_slice::<T>(&sample.payload().to_bytes()) else {
+                    return;
+                };
+                on_msg(msg);
+            })
+            .await
+            .ok()
+            .map(ZenohGuard::new)
+    })
+}
+
 pub async fn classify_zenoh_connect_error(
     locator: &str,
     err_msg: &str,

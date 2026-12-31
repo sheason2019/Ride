@@ -20,4 +20,16 @@ if (!i18n.isInitialized) {
   });
 }
 
+if (import.meta.hot) {
+  import.meta.hot.accept(['./en.json', './zh.json'], ([nextEn, nextZh]) => {
+    if (nextEn?.default) {
+      i18n.addResourceBundle('en', 'translation', nextEn.default, true, true);
+    }
+    if (nextZh?.default) {
+      i18n.addResourceBundle('zh', 'translation', nextZh.default, true, true);
+    }
+    void i18n.changeLanguage(i18n.language);
+  });
+}
+
 export default i18n;

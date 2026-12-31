@@ -29,9 +29,12 @@
   }
 }
 
-/* Guest documents are fixed transparent surfaces over the shell's ambient
-   canvas / vibrancy backdrop: unlayered so it overrides tokens.css body bg
-   before ride:init arrives and across every glass tier. */
+/* Sub-app surface convention:
+   - `html` and `body` stay transparent so embedded modules seamlessly inherit
+     the host shell's frosted-glass vibrancy (desktop non-fullscreen) or
+     ambient canvas (fullscreen / mobile / web).
+   - A sub-app that intentionally wants its own custom backdrop can declare
+     `--ride-app-background` on `:root` (or paint its own root container). */
 html,
 body,
 #root {
@@ -42,4 +45,8 @@ body,
   overflow: hidden;
   background: transparent;
   background-color: transparent;
+}
+
+#root {
+  background-color: var(--ride-app-background, transparent);
 }

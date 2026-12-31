@@ -103,6 +103,7 @@
         },
         "x-mode": "gather",
         "x-locality": "local",
+        "description": "Provide JS module authoring instructions and API reference to the agent",
         "messages": [
           {
             "$ref": "#/channels/agentExtInstruction/messages/request"
@@ -126,6 +127,7 @@
         },
         "x-mode": "gather",
         "x-locality": "local",
+        "description": "Register Foundry JS module authoring, check, pack, and manage tools for agents",
         "messages": [
           {
             "$ref": "#/channels/agentExtToolCatalog/messages/request"

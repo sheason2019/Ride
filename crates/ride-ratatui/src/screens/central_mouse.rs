@@ -31,7 +31,10 @@ impl CentralScreen {
             {
                 match self.sub_view {
                     CentralSubView::Detail => self.sub_view = CentralSubView::List,
-                    CentralSubView::Module => self.sub_view = CentralSubView::Detail,
+                    CentralSubView::Module => {
+                        self.sub_view = CentralSubView::Detail;
+                        self.pending_focus_permission = None;
+                    }
                     CentralSubView::List => {}
                 }
                 self.busy = None;
@@ -54,15 +57,6 @@ impl CentralScreen {
     fn handle_mouse_scroll(&mut self, up: bool) -> CentralAction {
         if let Some(panel) = &mut self.panel {
             match panel {
-                Panel::Approve {
-                    pending, cursor, ..
-                } => {
-                    if up {
-                        *cursor = cursor.saturating_sub(1);
-                    } else if *cursor + 1 < pending.len() {
-                        *cursor += 1;
-                    }
-                }
                 Panel::ConfirmRemove { choice, .. } => {
                     if up {
                         *choice = choice.saturating_sub(1);
@@ -222,17 +216,6 @@ impl CentralScreen {
                     }
                     return CentralAction::None;
                 }
-                if let Some(idx_str) = other.strip_prefix("approve:")
-                    && let Ok(idx) = idx_str.parse::<usize>()
-                    && let Panel::Approve {
-                        checked, cursor, ..
-                    } = panel
-                    && idx < checked.len()
-                {
-                    *cursor = idx;
-                    checked[idx] = !checked[idx];
-                    return CentralAction::None;
-                }
                 if let Some(idx_str) = other.strip_prefix("remove:")
                     && let Ok(idx) = idx_str.parse::<usize>()
                     && let Panel::ConfirmRemove { choice, .. } = panel
@@ -331,16 +314,6 @@ impl CentralScreen {
             self.module_action_idx = idx;
             return self.execute_module_detail_action(act);
         }
-        if let Some(idx_str) = rest.strip_prefix("dep:")
-            && let Ok(idx) = idx_str.parse::<usize>()
-        {
-            self.module_follow_focus.set(false);
-            self.module_focus = ModuleDetailFocus::Dep(idx);
-            return self.activate_module_dep(idx);
-        }
-        if let Some(dep_id) = rest.strip_prefix("dep-approve:") {
-            return self.open_approve_for_id(dep_id);
-        }
         if let Some(grant_rest) = rest.strip_prefix("grant:")
             && let Some((idx_str, dec_str)) = grant_rest.split_once(':')
             && let Ok(idx) = idx_str.parse::<usize>()
@@ -384,7 +357,6 @@ impl CentralScreen {
             "m" => KeyCode::Char('m'),
             "u" => KeyCode::Char('u'),
             "w" => KeyCode::Char('w'),
-            "p" => KeyCode::Char('p'),
             "Ctrl+U" => {
                 return self.handle_key(
                     KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),

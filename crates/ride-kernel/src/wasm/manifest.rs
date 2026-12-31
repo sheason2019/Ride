@@ -1,6 +1,6 @@
 //! The host-side `module.json` model (`protocol: "0.1.2"`): unified
-//! `1 OCI Package = 1 Module` declaration of canonical identity, optional WASM/
-//! assets, meta-package `packages` preset list, and embedded AsyncAPI 3.0 contract.
+//! `1 OCI Package = 1 Module` declaration of canonical identity, WASM,
+//! optional assets, and embedded AsyncAPI 3.0 contract.
 
 use std::collections::BTreeMap;
 
@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::asyncapi::{AsyncApiSpec, CompiledAsyncApi};
 use crate::foundation::{NodeRole, PROTOCOL_VERSION, default_protocol};
-use crate::identity::{CanonicalId, PackageDependency, version_satisfies};
+use crate::identity::{CanonicalId, version_satisfies};
 use crate::permissions::PermissionGrants;
 
 /// Unified declarative manifest of one OCI module package or kernel-native module,
@@ -27,16 +27,12 @@ pub struct ModuleManifest {
     /// Essential platform packages stay enabled and shells refuse disable/remove.
     #[serde(default)]
     pub essential: bool,
-    /// Relative `.wasm` / `.wat` path inside the package; `None` for kernel-native modules or meta-packages.
+    /// Relative `.wasm` / `.wat` path inside the package; `None` only for kernel-native modules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wasm: Option<String>,
     /// Optional relative directory inside the package unpacked to `/assets` in the sandbox.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assets: Option<String>,
-    /// Preset package list for zero-WASM meta-packages (`ride-std`, `ride-std-ext`).
-    /// WASM modules must declare upstream dependencies via `asyncapi.operations`, not `packages`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub packages: Vec<PackageDependency>,
     /// Embedded AsyncAPI 3.0 contract governing channels, operations, ACL, and payload schemas.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asyncapi: Option<AsyncApiSpec>,
@@ -68,8 +64,6 @@ impl<'de> Deserialize<'de> for ModuleManifest {
             #[serde(default)]
             assets: Option<String>,
             #[serde(default)]
-            packages: Vec<PackageDependency>,
-            #[serde(default)]
             asyncapi: Option<AsyncApiSpec>,
         }
         let raw = RawManifest::deserialize(deserializer)?;
@@ -87,7 +81,6 @@ impl<'de> Deserialize<'de> for ModuleManifest {
             essential: raw.essential,
             wasm: raw.wasm,
             assets: raw.assets,
-            packages: raw.packages,
             asyncapi: raw.asyncapi,
             compiled,
         })
@@ -103,7 +96,6 @@ impl PartialEq for ModuleManifest {
             && self.essential == other.essential
             && self.wasm == other.wasm
             && self.assets == other.assets
-            && self.packages == other.packages
             && self.asyncapi == other.asyncapi
     }
 }
@@ -121,7 +113,6 @@ const KNOWN_TOP_LEVEL_FIELDS: &[&str] = &[
     "essential",
     "wasm",
     "assets",
-    "packages",
     "asyncapi",
 ];
 
@@ -135,7 +126,6 @@ impl ModuleManifest {
             essential: false,
             wasm: None,
             assets: None,
-            packages: Vec::new(),
             asyncapi: None,
             compiled: None,
         }
@@ -181,11 +171,6 @@ impl ModuleManifest {
         self
     }
 
-    pub fn with_package(mut self, dep: PackageDependency) -> Self {
-        self.packages.push(dep);
-        self
-    }
-
     pub fn with_asyncapi(mut self, spec: AsyncApiSpec) -> Result<Self, String> {
         let compiled = CompiledAsyncApi::compile(&spec)?;
         self.asyncapi = Some(spec);
@@ -202,6 +187,14 @@ impl ModuleManifest {
     pub fn authority_patterns(&self) -> Vec<String> {
         self.compiled_asyncapi()
             .map(|c| c.authority_patterns())
+            .unwrap_or_default()
+    }
+
+    /// Returns non-blocking warnings for authority channels or external
+    /// permission operations missing human-readable descriptions.
+    pub fn permission_description_warnings(&self) -> Vec<String> {
+        self.compiled_asyncapi()
+            .map(|c| c.permission_description_warnings())
             .unwrap_or_default()
     }
 
@@ -224,11 +217,6 @@ impl ModuleManifest {
             .filter(|(pat, _)| self.declares_external_channel(pat))
             .map(|(pat, decision)| (pat.clone(), *decision))
             .collect()
-    }
-
-    /// Whether this package is a zero-WASM meta-package (preset of `packages`).
-    pub fn is_meta_package(&self) -> bool {
-        self.wasm.is_none() && !self.packages.is_empty()
     }
 
     /// Normalized relative `assets` path (forward slashes, no trailing slash).
@@ -266,26 +254,18 @@ impl ModuleManifest {
         if manifest.version.trim().is_empty() {
             return Err(format!("module `{}` has an empty version", manifest.id));
         }
-        if manifest.wasm.is_none() && manifest.packages.is_empty() {
+        let Some(wasm) = manifest.wasm.as_deref() else {
             return Err(format!(
-                "package `{}` declares neither `wasm` nor `packages`",
+                "module `{}` must declare a `wasm` component path",
                 manifest.id
             ));
-        }
-        if manifest.wasm.is_some() && !manifest.packages.is_empty() {
+        };
+        let trimmed = wasm.trim();
+        if trimmed.is_empty() || !is_safe_manifest_rel(&trimmed.replace('\\', "/")) {
             return Err(format!(
-                "module `{}` cannot declare both `wasm` and meta-package `packages`",
+                "module `{}` has an unsafe wasm path `{wasm}`",
                 manifest.id
             ));
-        }
-        if let Some(wasm) = manifest.wasm.as_deref() {
-            let trimmed = wasm.trim();
-            if trimmed.is_empty() || !is_safe_manifest_rel(&trimmed.replace('\\', "/")) {
-                return Err(format!(
-                    "module `{}` has an unsafe wasm path `{wasm}`",
-                    manifest.id
-                ));
-            }
         }
         if let Some(assets) = &manifest.assets {
             let normalized = assets.trim().replace('\\', "/");
@@ -295,9 +275,6 @@ impl ModuleManifest {
                     manifest.id
                 ));
             }
-        }
-        for dep in &manifest.packages {
-            dep.validate()?;
         }
         if let Some(spec) = &manifest.asyncapi {
             let compiled = manifest
@@ -456,7 +433,6 @@ pub struct ModuleContext {
     pub sandbox_dir: std::path::PathBuf,
     pub assets_dir: Option<std::path::PathBuf>,
     pub grants: PermissionGrants,
-    pub asyncapi: Option<std::sync::Arc<CompiledAsyncApi>>,
     pub paths: crate::host::RidePaths,
 }
 
@@ -472,7 +448,6 @@ impl ModuleContext {
             sandbox_dir: sandbox_dir.into(),
             assets_dir: None,
             grants,
-            asyncapi: None,
             paths: crate::host::RidePaths::default(),
         }
     }
@@ -487,107 +462,51 @@ impl ModuleContext {
         self
     }
 
-    pub fn with_asyncapi(mut self, compiled: Option<std::sync::Arc<CompiledAsyncApi>>) -> Self {
-        self.asyncapi = compiled;
-        self
-    }
-
     pub fn with_paths(mut self, paths: crate::host::RidePaths) -> Self {
         self.paths = paths;
         self
-    }
-
-    /// Synchronously checks whether this module is permitted to use a virtual
-    /// host capability channel (`kernel/host/fs`, `kernel/host/env`, etc.).
-    pub fn allows(&self, channel: &str) -> bool {
-        let Some(spec) = &self.asyncapi else {
-            return false;
-        };
-        if spec
-            .find_operation(
-                crate::asyncapi::OperationAction::Send,
-                crate::asyncapi::OperationMode::Virtual,
-                channel,
-            )
-            .is_none()
-        {
-            return false;
-        }
-        let Some(rule) = crate::asyncapi::kernel_spec::lookup_builtin_rule(channel) else {
-            return false;
-        };
-        let def = crate::permissions::PermissionDefinitionView {
-            id: rule.pattern,
-            provider: crate::asyncapi::kernel_spec::builtin_provider_name().to_string(),
-            description: rule.description,
-            default_permission: rule.default_permission,
-            allow_list: rule.allow_list,
-            mode: rule.mode,
-        };
-        crate::permissions::is_channel_allowed(&self.module_id, &def, &self.grants, channel)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::permissions::PermissionDecision;
 
     #[test]
-    fn manifest_parses_asyncapi_and_checks_virtual_capabilities() {
+    fn manifest_parses_asyncapi_and_declares_virtual_capabilities() {
         let raw = r##"{
-            "id": "ghcr.io/sheason2019/env-only",
+            "id": "ghcr.io/sheason2019/exec-only",
             "version": "0.1.0",
             "protocol": "0.1.2",
-            "wasm": "env.wasm",
+            "wasm": "exec.wasm",
             "asyncapi": {
                 "asyncapi": "3.0.0",
-                "info": { "title": "env-only", "version": "0.1.0" },
+                "info": { "title": "exec-only", "version": "0.1.0" },
                 "channels": {
-                    "hostEnv": { "address": "kernel/host/env" }
+                    "hostExec": { "address": "kernel/host/exec" }
                 },
                 "operations": {
-                    "readEnv": {
+                    "runExec": {
                         "action": "send",
-                        "channel": { "$ref": "#/channels/hostEnv" },
+                        "channel": { "$ref": "#/channels/hostExec" },
                         "x-mode": "virtual"
                     }
                 }
             }
         }"##;
         let manifest = ModuleManifest::parse(raw).expect("valid module");
-        let mut grants = PermissionGrants::new();
-        grants.insert(
-            crate::foundation::VIRTUAL_HOST_ENV.to_string(),
-            PermissionDecision::Allow,
-        );
-        let ctx = ModuleContext::new(&manifest.id, "/tmp", grants)
-            .with_asyncapi(manifest.compiled_asyncapi());
-        assert!(ctx.allows(crate::foundation::VIRTUAL_HOST_ENV));
-        assert!(!ctx.allows(crate::foundation::VIRTUAL_HOST_FS));
+        assert!(manifest.declares_external_channel(crate::foundation::VIRTUAL_HOST_EXEC));
+        assert!(!manifest.declares_external_channel(crate::foundation::VIRTUAL_HOST_FS));
     }
 
     #[test]
-    fn meta_package_uses_packages_and_rejects_wasm_with_packages() {
-        let meta = r#"{
+    fn manifest_requires_wasm_component_path() {
+        let missing = r#"{
             "id": "ghcr.io/sheason2019/ride-std",
             "version": "0.1.2",
-            "protocol": "0.1.2",
-            "packages": [
-                { "package": "ghcr.io/sheason2019/ride-std-agent", "version": "^0.1" }
-            ]
+            "protocol": "0.1.2"
         }"#;
-        let parsed = ModuleManifest::parse(meta).expect("valid meta package");
-        assert!(parsed.is_meta_package());
-
-        let both = r#"{
-            "id": "local/bad",
-            "version": "0.1.2",
-            "protocol": "0.1.2",
-            "wasm": "bad.wasm",
-            "packages": [{ "package": "local/other" }]
-        }"#;
-        assert!(ModuleManifest::parse(both).is_err());
+        assert!(ModuleManifest::parse(missing).is_err());
     }
 
     #[test]
@@ -668,7 +587,7 @@ mod tests {
             views[0].default_permission,
             crate::asyncapi::DefaultPermission::Reject
         );
-        assert!(views[0].pending);
+        assert!(views[0].decision.is_none());
     }
 
     #[test]

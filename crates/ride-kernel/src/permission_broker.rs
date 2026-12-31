@@ -2,28 +2,30 @@
 //! control plane (single Zenoh bus, zero polling).
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{broadcast, oneshot, watch};
 use zenoh::pubsub::Subscriber;
-use zenoh::sample::Locality;
 
 use crate::foundation::KernelError;
 use crate::identity::parse_channel_pattern;
 use crate::module::{ModuleReport, bus_loader};
+use crate::permission_ensure::evaluate_and_ensure;
 use crate::permissions::{
-    PERMISSIONS_CHANNEL, PERMISSIONS_PENDING_CHANNEL, PendingApprovalRequest, PermissionDecision,
-    PermissionDefinitionView, RuntimeApprovalDecision, resolve_channel_definition,
+    PERMISSIONS_CHANNEL, PERMISSIONS_ENSURE_CHANNEL, PERMISSIONS_GUIDE_CHANNEL,
+    PERMISSIONS_PENDING_CHANNEL, PendingApprovalRequest, PermissionDecision,
+    PermissionDefinitionView, PermissionEnsureRequest, PermissionEnsureResponse,
+    PermissionGuideNotice, RuntimeApprovalDecision, resolve_channel_definition,
 };
 use crate::wasm::{
     Bus, BusCongestion, BusModule, BusPriority, Delivery, ModuleKey, ModuleManifest, NodeRole,
-    PublishOptions, RequestNode, RequestOptions, WeakBus, ZenohGuard, run_zenoh_sync,
-    wasm_executor,
+    PublishOptions, RequestNode, RequestOptions, WeakBus, ZenohGuard, wasm_executor,
 };
-use crate::zenoh_proto::{WirePubMeta, bus_pub_key};
+use crate::zenoh_proto::subscribe_host_pub;
 
 /// Default timeout for an interactive runtime permission prompt (2 minutes).
 pub const DEFAULT_PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -58,11 +60,18 @@ pub enum PermissionOp {
     },
     ListDefinitions,
     Prompt(PermissionPrompt),
+    Ensure {
+        package_id: String,
+        request: PermissionEnsureRequest,
+    },
+    Guide(PermissionGuideNotice),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct PromptOutcome {
     pub(crate) allowed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) decision: Option<RuntimeApprovalDecision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) reason: Option<String>,
 }
@@ -72,10 +81,25 @@ struct PendingEntry {
     tx: oneshot::Sender<RuntimeApprovalDecision>,
 }
 
+#[derive(Clone)]
+enum CoalescedError {
+    Forbidden(String),
+    Internal(String),
+}
+type CoalescedOutcome = Result<RuntimeApprovalDecision, CoalescedError>;
+struct InFlightPrompt {
+    rx: watch::Receiver<Option<CoalescedOutcome>>,
+    waiters: Arc<AtomicUsize>,
+    abort: tokio::task::AbortHandle,
+}
+type InFlightMap = BTreeMap<(String, String), InFlightPrompt>;
+
 /// Central-side broker coordinating live runtime approval prompts across all
 /// connected GUI / TUI / CLI shells.
 pub struct ApprovalBroker {
     pending: Mutex<BTreeMap<String, PendingEntry>>,
+    in_flight: Mutex<InFlightMap>,
+    guide_dedup: Mutex<BTreeMap<(String, String), Instant>>,
     bus: OnceLock<WeakBus>,
 }
 
@@ -89,6 +113,8 @@ impl ApprovalBroker {
     pub fn new() -> Self {
         Self {
             pending: Mutex::new(BTreeMap::new()),
+            in_flight: Mutex::new(BTreeMap::new()),
+            guide_dedup: Mutex::new(BTreeMap::new()),
             bus: OnceLock::new(),
         }
     }
@@ -140,7 +166,19 @@ impl ApprovalBroker {
             call_chain,
             timeout_ms,
         } = req;
-        let timeout = timeout_ms
+        // Re-check latest persisted grant before enqueuing to avoid cross-node race double-prompts.
+        if let Some((_, grants)) = bus.module_contract_snapshot(&ModuleKey::new(&caller)) {
+            match crate::permissions::lookup_grant(&grants, &permission) {
+                Some(PermissionDecision::Allow) => return Ok(RuntimeApprovalDecision::AllowAlways),
+                Some(PermissionDecision::Deny) => {
+                    return Err(KernelError::Forbidden(format!(
+                        "access to channel `{permission}` was denied for module `{caller}`"
+                    )));
+                }
+                _ => {}
+            }
+        }
+        let caller_timeout = timeout_ms
             .map(Duration::from_millis)
             .unwrap_or(DEFAULT_PROMPT_TIMEOUT)
             .min(DEFAULT_PROMPT_TIMEOUT);
@@ -155,17 +193,20 @@ impl ApprovalBroker {
             .module_contract_snapshot(&ModuleKey::new(&caller))
             .and_then(|(spec, _)| spec)
             .and_then(|spec| {
-                spec.operations
-                    .iter()
-                    .find(|op| crate::identity::channel_pattern_matches(&op.pattern, &permission))
-                    .map(|op| op.summary.clone())
+                spec.external_access_operations()
+                    .into_iter()
+                    .find(|(op, _)| {
+                        crate::identity::channel_pattern_matches(&op.pattern, &permission)
+                    })
+                    .map(|(op, _)| op.summary.clone())
             })
             .unwrap_or_default();
 
         let now_ms = now_unix_ms();
-        let expires_at_ms =
-            now_ms.saturating_add(u64::try_from(timeout.as_millis()).unwrap_or(120_000));
+        let expires_at_ms = now_ms
+            .saturating_add(u64::try_from(DEFAULT_PROMPT_TIMEOUT.as_millis()).unwrap_or(120_000));
         let request_id = uuid::Uuid::new_v4().to_string();
+        let inflight_key = (caller.clone(), permission.clone());
 
         let request = PendingApprovalRequest {
             request_id: request_id.clone(),
@@ -181,64 +222,154 @@ impl ApprovalBroker {
             expires_at_ms,
         };
 
-        let (tx, rx) = oneshot::channel();
-        {
-            let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-            let caller_count = guard
-                .values()
-                .filter(|entry| entry.request.caller == caller)
-                .count();
-            if caller_count >= 32 {
-                return Err(KernelError::Unavailable(format!(
-                    "too many pending permission approvals for `{caller}`"
-                )));
+        let mut waiter = {
+            let mut inflight = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = inflight
+                .get(&inflight_key)
+                .filter(|e| e.rx.borrow().is_none())
+            {
+                existing.waiters.fetch_add(1, Ordering::AcqRel);
+                PromptWaiterGuard {
+                    broker: Arc::clone(self),
+                    inflight_key: inflight_key.clone(),
+                    waiters: Arc::clone(&existing.waiters),
+                    rx: existing.rx.clone(),
+                    abort: existing.abort.clone(),
+                }
+            } else {
+                let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+                let caller_count = guard
+                    .values()
+                    .filter(|entry| entry.request.caller == caller)
+                    .count();
+                if caller_count >= 32 {
+                    return Err(KernelError::Unavailable(format!(
+                        "too many pending permission approvals for `{caller}`"
+                    )));
+                }
+                let (tx, rx) = oneshot::channel();
+                let (done_tx, done_rx) = watch::channel(None);
+                let waiters = Arc::new(AtomicUsize::new(1));
+                guard.insert(request_id.clone(), PendingEntry { request, tx });
+                drop(guard);
+                let driver_args = PromptDriverArgs {
+                    bus: bus.clone(),
+                    request_id,
+                    inflight_key: inflight_key.clone(),
+                    waiters: Arc::clone(&waiters),
+                    rx,
+                    done_tx,
+                    timeout: DEFAULT_PROMPT_TIMEOUT,
+                };
+                let broker_drv = Arc::clone(self);
+                let abort = wasm_executor()
+                    .spawn(async move {
+                        broker_drv.await_leader_prompt(driver_args).await;
+                    })
+                    .abort_handle();
+                inflight.insert(
+                    inflight_key.clone(),
+                    InFlightPrompt {
+                        rx: done_rx.clone(),
+                        waiters: Arc::clone(&waiters),
+                        abort: abort.clone(),
+                    },
+                );
+                PromptWaiterGuard {
+                    broker: Arc::clone(self),
+                    inflight_key: inflight_key.clone(),
+                    waiters,
+                    rx: done_rx,
+                    abort,
+                }
             }
-            guard.insert(request_id.clone(), PendingEntry { request, tx });
+        };
+
+        let cancelled_msg = format!("permission `{permission}` prompt was cancelled");
+        let awaited = tokio::time::timeout(caller_timeout, async {
+            loop {
+                if let Some(outcome) = waiter.rx.borrow_and_update().clone() {
+                    return outcome;
+                }
+                if waiter.rx.changed().await.is_err() {
+                    return Err(CoalescedError::Forbidden(cancelled_msg));
+                }
+            }
+        })
+        .await;
+        match awaited {
+            Ok(Ok(decision)) => Ok(decision),
+            Ok(Err(CoalescedError::Forbidden(msg))) => Err(KernelError::Forbidden(msg)),
+            Ok(Err(CoalescedError::Internal(msg))) => Err(KernelError::internal(msg)),
+            Err(_) => Err(KernelError::Forbidden(format!(
+                "permission `{permission}` approval timed out"
+            ))),
         }
-        let _cleanup = PendingCleanupGuard {
+    }
+
+    async fn await_leader_prompt(self: &Arc<Self>, args: PromptDriverArgs) {
+        let PromptDriverArgs {
+            bus,
+            request_id,
+            inflight_key,
+            waiters,
+            rx,
+            done_tx,
+            timeout,
+        } = args;
+        let (caller, permission) = inflight_key.clone();
+        let mut cleanup = PendingCleanupGuard {
             broker: Arc::clone(self),
-            request_id: request_id.clone(),
+            request_id,
+            inflight_key,
+            waiters,
+            done_tx: Some(done_tx),
         };
         self.broadcast_pending();
 
         let decision = match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(decision)) => decision,
             Ok(Err(_)) => {
-                return Err(KernelError::Forbidden(format!(
-                    "permission `{permission}` prompt was cancelled"
-                )));
+                let msg = format!("permission `{permission}` prompt was cancelled");
+                cleanup.finish(Err(CoalescedError::Forbidden(msg)));
+                return;
             }
             Err(_) => {
-                return Err(KernelError::Forbidden(format!(
-                    "permission `{permission}` approval timed out"
-                )));
+                let msg = format!("permission `{permission}` approval timed out");
+                cleanup.finish(Err(CoalescedError::Forbidden(msg)));
+                return;
             }
         };
 
         // Persist `AllowAlways` / `DenyAlways` on Central and update live Bus grants.
-        match decision {
-            RuntimeApprovalDecision::AllowAlways => {
-                persist_runtime_decision(bus, &caller, &permission, PermissionDecision::Allow)
-                    .await
-                    .map_err(|err| {
-                        KernelError::internal(format!(
-                            "failed to persist `AllowAlways` for `{caller}` on `{permission}`: {err}"
-                        ))
-                    })?;
-            }
+        let persist_res = match decision {
+            RuntimeApprovalDecision::AllowAlways => persist_runtime_decision(
+                &bus,
+                &caller,
+                &permission,
+                PermissionDecision::Allow,
+            )
+            .await
+            .map_err(|err| {
+                format!("failed to persist `AllowAlways` for `{caller}` on `{permission}`: {err}")
+            }),
             RuntimeApprovalDecision::DenyAlways => {
-                persist_runtime_decision(bus, &caller, &permission, PermissionDecision::Deny)
+                persist_runtime_decision(&bus, &caller, &permission, PermissionDecision::Deny)
                     .await
                     .map_err(|err| {
-                        KernelError::internal(format!(
+                        format!(
                             "failed to persist `DenyAlways` for `{caller}` on `{permission}`: {err}"
-                        ))
-                    })?;
+                        )
+                    })
             }
-            RuntimeApprovalDecision::AllowOnce | RuntimeApprovalDecision::DenyOnce => {}
+            RuntimeApprovalDecision::AllowOnce | RuntimeApprovalDecision::DenyOnce => Ok(()),
+        };
+        if let Err(msg) = persist_res {
+            cleanup.finish(Err(CoalescedError::Internal(msg)));
+            return;
         }
 
-        Ok(decision)
+        cleanup.finish(Ok(decision));
     }
 
     fn broadcast_pending(&self) {
@@ -265,15 +396,122 @@ impl ApprovalBroker {
                 .await;
         });
     }
+
+    /// Broadcasts a non-blocking settings guidance notice to all connected shells,
+    /// deduplicating identical `(caller, permission)` notices within a short cooldown.
+    pub fn broadcast_guide(&self, notice: PermissionGuideNotice) {
+        const GUIDE_COOLDOWN: Duration = Duration::from_secs(3);
+        let now = Instant::now();
+        {
+            let mut dedup = self.guide_dedup.lock().unwrap_or_else(|e| e.into_inner());
+            dedup.retain(|_, ts| now.saturating_duration_since(*ts) < GUIDE_COOLDOWN);
+            let key = (notice.caller.clone(), notice.permission.clone());
+            if dedup.contains_key(&key) {
+                return;
+            }
+            dedup.insert(key, now);
+        }
+        let Some(bus) = self.bus.get().and_then(WeakBus::upgrade) else {
+            return;
+        };
+        let Ok(payload) = serde_json::to_vec(&notice) else {
+            return;
+        };
+        wasm_executor().spawn(async move {
+            let _ = bus
+                .publish_from(
+                    ModuleKey::host("kernel"),
+                    None,
+                    PERMISSIONS_GUIDE_CHANNEL,
+                    payload,
+                    PublishOptions {
+                        congestion: BusCongestion::Drop,
+                        priority: BusPriority::InteractiveHigh,
+                        ..Default::default()
+                    },
+                )
+                .await;
+        });
+    }
+}
+
+struct PromptDriverArgs {
+    bus: Bus,
+    request_id: String,
+    inflight_key: (String, String),
+    waiters: Arc<AtomicUsize>,
+    rx: oneshot::Receiver<RuntimeApprovalDecision>,
+    done_tx: watch::Sender<Option<CoalescedOutcome>>,
+    timeout: Duration,
+}
+
+struct PromptWaiterGuard {
+    broker: Arc<ApprovalBroker>,
+    inflight_key: (String, String),
+    waiters: Arc<AtomicUsize>,
+    rx: watch::Receiver<Option<CoalescedOutcome>>,
+    abort: tokio::task::AbortHandle,
+}
+
+impl Drop for PromptWaiterGuard {
+    fn drop(&mut self) {
+        let mut inflight = self
+            .broker
+            .in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if self.waiters.fetch_sub(1, Ordering::AcqRel) == 1 && self.rx.borrow().is_none() {
+            if inflight
+                .get(&self.inflight_key)
+                .is_some_and(|e| Arc::ptr_eq(&e.waiters, &self.waiters))
+            {
+                inflight.remove(&self.inflight_key);
+            }
+            self.abort.abort();
+        }
+    }
 }
 
 struct PendingCleanupGuard {
     broker: Arc<ApprovalBroker>,
     request_id: String,
+    inflight_key: (String, String),
+    waiters: Arc<AtomicUsize>,
+    done_tx: Option<watch::Sender<Option<CoalescedOutcome>>>,
+}
+
+impl PendingCleanupGuard {
+    fn remove_inflight_if_current(&self) {
+        let mut inflight = self
+            .broker
+            .in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if inflight
+            .get(&self.inflight_key)
+            .is_some_and(|e| Arc::ptr_eq(&e.waiters, &self.waiters))
+        {
+            inflight.remove(&self.inflight_key);
+        }
+    }
+
+    fn finish(&mut self, outcome: CoalescedOutcome) {
+        self.remove_inflight_if_current();
+        if let Some(tx) = self.done_tx.take() {
+            let _ = tx.send(Some(outcome));
+        }
+    }
 }
 
 impl Drop for PendingCleanupGuard {
     fn drop(&mut self) {
+        self.remove_inflight_if_current();
+        if let Some(tx) = self.done_tx.take() {
+            let _ = tx.send(Some(Err(CoalescedError::Forbidden(format!(
+                "permission `{}` prompt was cancelled",
+                self.inflight_key.1
+            )))));
+        }
         let removed = self
             .broker
             .pending
@@ -303,15 +541,21 @@ async fn persist_runtime_decision(
 }
 
 pub(crate) fn collect_all_definitions(bus: &Bus) -> Vec<PermissionDefinitionView> {
-    if let Some(loader) = bus_loader(bus)
-        && let Ok(defs) = loader.list_permission_definitions()
+    let mut defs = bus.all_permission_definitions();
+    if bus.role() == NodeRole::Central
+        && let Some(loader) = bus_loader(bus)
+        && let Ok(extra) = loader.list_permission_definitions()
     {
-        return defs;
+        for def in extra {
+            if !defs.iter().any(|existing| existing.id == def.id) {
+                defs.push(def);
+            }
+        }
     }
-    bus.all_permission_definitions()
+    defs
 }
 
-fn now_unix_ms() -> u64 {
+pub(crate) fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
@@ -319,8 +563,11 @@ fn now_unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Host-owned control module serving `host/kernel#permissions` on Central.
-pub(crate) struct PermissionControlModule;
+/// Host-owned control module serving `kernel/permissions` (Central only)
+/// and `kernel/permissions/ensure` (Central and Peer).
+pub(crate) struct PermissionControlModule {
+    role: NodeRole,
+}
 
 impl BusModule for PermissionControlModule {
     fn manifest(&self) -> ModuleManifest {
@@ -328,7 +575,13 @@ impl BusModule for PermissionControlModule {
     }
 
     fn subscriptions(&self) -> Vec<String> {
-        vec![PERMISSIONS_CHANNEL.to_string()]
+        match self.role {
+            NodeRole::Central => vec![
+                PERMISSIONS_CHANNEL.to_string(),
+                PERMISSIONS_ENSURE_CHANNEL.to_string(),
+            ],
+            NodeRole::Peer => vec![PERMISSIONS_ENSURE_CHANNEL.to_string()],
+        }
     }
 
     fn deliver_publish(
@@ -346,6 +599,13 @@ impl BusModule for PermissionControlModule {
     ) -> futures::future::BoxFuture<'_, Result<Vec<u8>, KernelError>> {
         let bus = bus.clone();
         Box::pin(async move {
+            if delivery.meta.channel == PERMISSIONS_ENSURE_CHANNEL {
+                let req: PermissionEnsureRequest = serde_json::from_slice(&delivery.payload)
+                    .map_err(|err| KernelError::invalid(format!("permission ensure: {err}")))?;
+                let resp = evaluate_and_ensure(&bus, delivery.meta.caller.as_str(), req).await?;
+                return serde_json::to_vec(&resp)
+                    .map_err(|err| KernelError::internal(err.to_string()));
+            }
             if !delivery.meta.caller.is_host() {
                 return Err(KernelError::Forbidden(
                     "permission control plane requires host caller".into(),
@@ -392,81 +652,91 @@ async fn handle_permission_op(bus: &Bus, op: PermissionOp) -> Result<Value, Kern
                 parse_channel_pattern(&req.permission).map_err(KernelError::invalid)?;
             req.permission = canonical_perm.clone();
             match broker.prompt(bus, req).await {
-                Ok(RuntimeApprovalDecision::AllowOnce | RuntimeApprovalDecision::AllowAlways) => {
-                    Ok(json!(PromptOutcome {
-                        allowed: true,
-                        reason: None,
-                    }))
-                }
-                Ok(RuntimeApprovalDecision::DenyOnce | RuntimeApprovalDecision::DenyAlways) => {
-                    Ok(json!(PromptOutcome {
-                        allowed: false,
-                        reason: Some(format!("permission `{canonical_perm}` denied by user")),
-                    }))
-                }
+                Ok(
+                    decision @ (RuntimeApprovalDecision::AllowOnce
+                    | RuntimeApprovalDecision::AllowAlways),
+                ) => Ok(json!(PromptOutcome {
+                    allowed: true,
+                    decision: Some(decision),
+                    reason: None,
+                })),
+                Ok(
+                    decision @ (RuntimeApprovalDecision::DenyOnce
+                    | RuntimeApprovalDecision::DenyAlways),
+                ) => Ok(json!(PromptOutcome {
+                    allowed: false,
+                    decision: Some(decision),
+                    reason: Some(format!("permission `{canonical_perm}` denied by user")),
+                })),
                 Err(err) => Ok(json!(PromptOutcome {
                     allowed: false,
+                    decision: None,
                     reason: Some(err.reason()),
                 })),
             }
         }
+        PermissionOp::Ensure {
+            package_id,
+            request,
+        } => {
+            let resp = evaluate_and_ensure(bus, &package_id, request).await?;
+            Ok(json!(resp))
+        }
+        PermissionOp::Guide(notice) => {
+            broker.broadcast_guide(notice);
+            Ok(json!({ "ok": true }))
+        }
     }
 }
 
-/// Mounts the host-owned `host/permissions` control module on Central buses.
+/// Mounts the host-owned `host/permissions` control module (`kernel/permissions`
+/// on Central, plus `kernel/permissions/ensure` on both Central and Peer).
 pub fn mount_permission_control(orch: &crate::wasm::Orchestrator) {
     orch.approval_broker().attach_bus(&orch.bus());
-    if orch.role() == NodeRole::Central && !orch.is_mounted("host/permissions") {
-        let _ = orch.mount_local(Arc::new(PermissionControlModule));
+    if !orch.is_mounted("host/permissions") {
+        let _ = orch.mount_local(Arc::new(PermissionControlModule { role: orch.role() }));
     }
 }
 
-/// Peer-side live watch state for pending runtime approval prompts.
+/// Peer-side live watch state for pending runtime approval prompts and guidance notices.
 pub(crate) struct PermissionChannelState {
     pending: watch::Sender<Vec<PendingApprovalRequest>>,
+    guides: broadcast::Sender<PermissionGuideNotice>,
     _sub: Option<ZenohGuard<Subscriber<()>>>,
+    _guide_sub: Option<ZenohGuard<Subscriber<()>>>,
 }
 
 impl PermissionChannelState {
     pub(crate) fn new(bus: &Bus) -> Self {
         let (pending, _) = watch::channel(Vec::new());
-        let sub = bus_pub_key(PERMISSIONS_PENDING_CHANNEL)
-            .ok()
-            .and_then(|key| {
-                let session = bus.session().clone();
-                let allowed_origin = match bus.role() {
-                    NodeRole::Central => Locality::SessionLocal,
-                    NodeRole::Peer => Locality::Any,
-                };
-                let pending_tx = pending.clone();
-                run_zenoh_sync(async move {
-                    session
-                        .declare_subscriber(&key)
-                        .allowed_origin(allowed_origin)
-                        .callback(move |sample| {
-                            let Some(att) = sample.attachment() else {
-                                return;
-                            };
-                            let Ok(meta) = serde_json::from_slice::<WirePubMeta>(&att.to_bytes())
-                            else {
-                                return;
-                            };
-                            if !ModuleKey::new(&meta.caller).is_host() {
-                                return;
-                            }
-                            let Ok(items) = serde_json::from_slice::<Vec<PendingApprovalRequest>>(
-                                &sample.payload().to_bytes(),
-                            ) else {
-                                return;
-                            };
-                            pending_tx.send_replace(items);
-                        })
-                        .await
-                        .ok()
-                        .map(ZenohGuard::new)
-                })
-            });
-        Self { pending, _sub: sub }
+        let (guides, _) = broadcast::channel(32);
+        let pending_tx = pending.clone();
+        let sub = subscribe_host_pub::<Vec<PendingApprovalRequest>, _>(
+            bus,
+            PERMISSIONS_PENDING_CHANNEL,
+            move |items| {
+                pending_tx.send_replace(items);
+            },
+        );
+        let guides_tx = guides.clone();
+        let guide_sub = subscribe_host_pub::<PermissionGuideNotice, _>(
+            bus,
+            PERMISSIONS_GUIDE_CHANNEL,
+            move |notice| {
+                let _ = guides_tx.send(notice);
+            },
+        );
+        Self {
+            pending,
+            guides,
+            _sub: sub,
+            _guide_sub: guide_sub,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn subscribe_guides(&self) -> broadcast::Receiver<PermissionGuideNotice> {
+        self.guides.subscribe()
     }
 }
 
@@ -484,6 +754,10 @@ impl PermissionChannel {
 
     pub fn watch_pending(&self) -> watch::Receiver<Vec<PendingApprovalRequest>> {
         self.state.pending.subscribe()
+    }
+
+    pub fn subscribe_guides(&self) -> broadcast::Receiver<PermissionGuideNotice> {
+        self.state.guides.subscribe()
     }
 
     pub async fn list_pending(&self) -> Result<Vec<PendingApprovalRequest>, KernelError> {
@@ -604,6 +878,21 @@ pub trait PermissionRpcExt {
     {
         self.call_permission_typed(PermissionOp::ListDefinitions)
     }
+
+    fn ensure_permission(
+        &self,
+        package_id: &str,
+        request: PermissionEnsureRequest,
+    ) -> impl std::future::Future<Output = Result<PermissionEnsureResponse, KernelError>> + Send
+    where
+        Self: Sync,
+    {
+        let package_id = package_id.to_string();
+        self.call_permission_typed(PermissionOp::Ensure {
+            package_id,
+            request,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -613,6 +902,7 @@ mod tests {
     use crate::module::{LoaderContext, ModuleLoader, mount_module_loader};
     use crate::permissions::PermissionGrants;
     use crate::wasm::{AsyncApiSpec, Orchestrator, WasmRuntime};
+    use crate::zenoh_proto::{WirePubMeta, bus_pub_key};
 
     #[tokio::test(flavor = "multi_thread")]
     async fn permission_channel_state_drops_non_host_pending_publication() {
@@ -754,5 +1044,65 @@ mod tests {
                 .is_empty(),
             "failed persistence must not mutate live Bus grants"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn coalesced_prompt_survives_first_caller_cancellation_and_fast_paths_allow() {
+        let orch = Orchestrator::default();
+        let bus = orch.bus();
+        let broker = bus.approval_broker();
+        let manifest = crate::wasm::tests::virtual_manifest(
+            "local/coalesce-mod",
+            &[crate::permissions::VIRTUAL_HOST_FS],
+        );
+        crate::wasm::tests::mount_stub_manifest(&orch, manifest, PermissionGrants::default());
+
+        let mk_req = |timeout_ms| PermissionPrompt {
+            caller: "local/coalesce-mod".into(),
+            permission: crate::permissions::VIRTUAL_HOST_FS.into(),
+            channel: Some(crate::permissions::VIRTUAL_HOST_FS.into()),
+            detail: None,
+            call_chain: vec!["local/coalesce-mod".into()],
+            timeout_ms: Some(timeout_ms),
+        };
+
+        let first = {
+            let broker = Arc::clone(&broker);
+            let bus = bus.clone();
+            tokio::spawn(async move { broker.prompt(&bus, mk_req(80)).await })
+        };
+        let second = {
+            let broker = Arc::clone(&broker);
+            let bus = bus.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                broker.prompt(&bus, mk_req(5_000)).await
+            })
+        };
+
+        // First caller times out at 80ms; second caller MUST keep the pending request alive.
+        let first_res = first.await.unwrap();
+        assert!(matches!(first_res, Err(KernelError::Forbidden(_))));
+        let pending = broker.list_pending();
+        assert_eq!(
+            pending.len(),
+            1,
+            "pending prompt must stay alive for follower"
+        );
+        assert!(broker.resolve(&pending[0].request_id, RuntimeApprovalDecision::AllowOnce));
+        assert_eq!(
+            second.await.unwrap().expect("follower receives AllowOnce"),
+            RuntimeApprovalDecision::AllowOnce
+        );
+
+        // Once Allow is live on the bus, prompt() fast-paths without enqueuing a duplicate dialog.
+        bus.update_module_grant(
+            &ModuleKey::new("local/coalesce-mod"),
+            crate::permissions::VIRTUAL_HOST_FS,
+            PermissionDecision::Allow,
+        );
+        let fast = broker.prompt(&bus, mk_req(5_000)).await.unwrap();
+        assert_eq!(fast, RuntimeApprovalDecision::AllowAlways);
+        assert!(broker.list_pending().is_empty());
     }
 }

@@ -25,7 +25,7 @@
 
 第 2 道覆盖**十一个**目标 `wasm32-wasip3` 的 crate：4 个纯安全 `ride-std` 核心模块（`ride-std-agent`、
 `ride-std-provider`、`ride-std-peer`、`ride-std-chat`）、6 个 `ride-std-ext` 可选扩展模块（`ride-std-ext-dispatch`、`ride-std-ext-subagents`、`ride-std-ext-mcp`、`ride-std-ext-time`、`ride-std-ext-novel`、`ride-std-ext-foundry`）与通用 JS 运行时 `ride-js-runtime`。
-核心 4 个 wasm crate 由 `crates/ride-std/module.json` 聚合依赖声明，扩展 6 个 wasm crate 由 `crates/ride-std-ext/module.json` 聚合依赖声明（TUI 与 GUI 视图已收敛到对应同构模块自身的 Peer 入口中，不再拆分独立 `*-tui` 或 `ride-std-workspace` 模块）。
+核心 4 个 wasm crate 与扩展 6 个 wasm crate 各自维护独立的 `module.json`（TUI 与 GUI 视图已收敛到对应同构模块自身的 Peer 入口中，不再拆分独立 `*-tui` 或 `ride-std-workspace` 模块）。
 `ride-std-*` 被 `default-members` 排除（只对 `wasm32-wasip3` 编译）；`ride-ratatui` 则回归纯原生 Host（`default-members` 之一），TUI Guest 侧不再有 Rust SDK Cargo 依赖，而是直接 vendor `wit/deps/ratatui.wit` 调用 WIT `ride:ratatui@0.1.2`。
 
 只读文档、脚本的提交可以 `git commit --no-verify`。代码改动不许跳过。
@@ -267,11 +267,11 @@ jscpd --min-tokens 100 --format rust,typescript,tsx \
 ## 全仓版本号锁步门禁（第 5 道）
 
 `Cargo.toml`（`[workspace.package].version`）、`crates/ride-tauri/tauri.conf.json`、
-6 个前端 `package.json` 与 11 个 `ride-std` / `ride-std-ext` `module.json`（含元包 `packages[].version`）共用同一个发版 SemVer，
+6 个前端 `package.json` 与 10 个 `ride-std` / `ride-std-ext` `module.json` 共用同一个发版 SemVer，
 由 `node scripts/version.mjs check` 统一守卫：
 
-1. 全部 20 个清单的 `version` 必须严格等于 `Cargo.toml` `[workspace.package].version` 且为合法 SemVer 2.0，且 `crates/ride-tauri/ui/pnpm-workspace.yaml` 匹配的每个前端包都必须登记在 `JSON_PACKAGE_PATHS` 中。
-2. 全部 11 个 `module.json` 的 `"protocol"` 必须保持等于 `crates/ride-kernel/src/foundation.rs` 中的 `PROTOCOL_VERSION`——发版号升级或切换 `-dev.x` 预发布后缀时绝不允许误改协议号。
+1. 全部 18 个清单的 `version` 必须严格等于 `Cargo.toml` `[workspace.package].version` 且为合法 SemVer 2.0，且 `crates/ride-tauri/ui/pnpm-workspace.yaml` 匹配的每个前端包都必须登记在 `JSON_PACKAGE_PATHS` 中。
+2. 全部 10 个 `module.json` 的 `"protocol"` 必须保持等于 `crates/ride-kernel/src/foundation.rs` 中的 `PROTOCOL_VERSION`——发版号升级或切换 `-dev.x` 预发布后缀时绝不允许误改协议号。
 3. 本门禁只校验“多处清单一致”，不阻止合法开发提交；是否递增版本号由 `AGENTS.md` 中的远端锚定检查（`node scripts/version.mjs status`）与用户确认控制。
 
 ## 存量：从 54 处到 0

@@ -80,10 +80,10 @@ export function createBrowserFallbackBridge(): HostBridge {
       return centralPrefs.centrals;
     },
     async moduleInstallUrl(spec) {
-      return { id: spec, version: '0.1.0', enabled: true, pending: [] };
+      return { id: spec, version: '0.1.0', enabled: true };
     },
     async moduleInstallBytes() {
-      return { id: 'local/module', version: '0.1.0', enabled: true, pending: [] };
+      return { id: 'local/module', version: '0.1.0', enabled: true };
     },
     async candidateList() {
       return { sources: [], modules: [] };
@@ -92,7 +92,7 @@ export function createBrowserFallbackBridge(): HostBridge {
       return { results: [], succeeded: 0, failed: 0 };
     },
     async moduleSetEnabled(id, enabled) {
-      return { id, version: '0.1.0', enabled, pending: [] };
+      return { id, version: '0.1.0', enabled };
     },
     async moduleRemove() {
       return {};

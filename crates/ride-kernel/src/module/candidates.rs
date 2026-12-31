@@ -54,8 +54,6 @@ pub struct CandidateModuleEntry {
     /// Channel patterns this module serves as an authority (used for dependency discovery).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub provides_channels: Vec<String>,
-    #[serde(default)]
-    pub is_meta: bool,
 }
 
 /// OCI catalog layer document (`application/vnd.ride.candidate.v1+json`).
@@ -971,8 +969,7 @@ mod tests {
                     "protocol": PROTOCOL_VERSION,
                     "category": "core",
                     "tags": ["chat", "chat", "official"],
-                    "permissions": ["kernel/host/fs", "kernel/host/fs"],
-                    "is_meta": true
+                    "permissions": ["kernel/host/fs", "kernel/host/fs"]
                 }
             ]
         })
@@ -1096,7 +1093,6 @@ mod tests {
             tags: Vec::new(),
             permissions: Vec::new(),
             provides_channels: Vec::new(),
-            is_meta: false,
         };
         let make_installed = |version: &str| ModuleView {
             id: "ghcr.io/acme/demo".into(),
@@ -1107,11 +1103,8 @@ mod tests {
             enabled: true,
             disabled: false,
             explicit: true,
-            is_meta: false,
-            dependencies: Vec::new(),
             defined_permissions: Vec::new(),
             required_permissions: Vec::new(),
-            pending_permissions: Vec::new(),
             has_wasm: true,
             has_assets: false,
             essential: false,
@@ -1195,6 +1188,20 @@ mod tests {
                     "version": "0.2.0",
                     "protocol": PROTOCOL_VERSION,
                     "wasm": "provider.wasm",
+                    "asyncapi": {
+                        "asyncapi": "3.0.0",
+                        "info": { "title": "provider", "version": "0.2.0" },
+                        "channels": {
+                            "api": { "address": "acme/provider/api" }
+                        },
+                        "operations": {
+                            "serve": {
+                                "action": "receive",
+                                "channel": { "$ref": "#/channels/api" },
+                                "x-mode": "request"
+                            }
+                        }
+                    }
                 }),
             ),
             (
@@ -1204,7 +1211,21 @@ mod tests {
                     "id": "ghcr.io/acme/app",
                     "version": "0.2.0",
                     "protocol": PROTOCOL_VERSION,
-                    "packages": [{ "package": "ghcr.io/acme/provider", "version": "0.1.0" }],
+                    "wasm": "app.wasm",
+                    "asyncapi": {
+                        "asyncapi": "3.0.0",
+                        "info": { "title": "app", "version": "0.2.0" },
+                        "channels": {
+                            "api": { "address": "acme/provider/api" }
+                        },
+                        "operations": {
+                            "call": {
+                                "action": "send",
+                                "channel": { "$ref": "#/channels/api" },
+                                "x-mode": "request"
+                            }
+                        }
+                    }
                 }),
             ),
         ] {

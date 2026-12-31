@@ -52,8 +52,7 @@ import { installRideBackHandler, useBackHandler } from './state/backStack';
 import { useAppUpdater } from './state/useAppUpdater';
 import { useBreakpoint } from './state/useBreakpoint';
 import { useHostShell } from './state/useHostShell';
-import { hasPendingApprovals } from './state/useModuleManager';
-import { useTheme } from './state/useTheme';
+import { detectGlassTier, useTheme } from './state/useTheme';
 import { useViewportInsets } from './state/useViewportInsets';
 import {
   hasOwnModuleTitle,
@@ -259,10 +258,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     return 'not-found';
   }, [location.pathname, shell.workspaceLoc, routeBaseModule]);
 
-  const pendingModuleCount = useMemo(
-    () => shell.modules.filter((b) => hasPendingApprovals(b)).length,
-    [shell.modules],
-  );
+  const pendingModuleCount = shell.pendingPermissions.length;
 
   // Sync desktop document title with active tab.
   useEffect(() => {
@@ -274,41 +270,38 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     }
   }, [showDesktopTabs, viewKind, topFrame, i18n.language]);
 
-  // Toast once when a module with pending dangerous permissions first appears (or changes).
-  const seenPendingModulesRef = useRef<Map<string, string> | null>(null);
-  const seenPendingCentralRef = useRef(shell.url);
-  useEffect(() => {
-    if (seenPendingCentralRef.current !== shell.url) {
-      seenPendingCentralRef.current = shell.url;
-      seenPendingModulesRef.current = null;
-    }
-    if (!shell.modulesLoaded) return;
-    const pending = shell.modules.filter((b) => hasPendingApprovals(b));
-    const signature = (b: (typeof pending)[number]) =>
-      `${b.version}:${(b.pending_permissions ?? []).join(',')}`;
-    let seen = seenPendingModulesRef.current;
-    if (seen === null) {
-      seen = new Map(pending.map((b) => [b.id, signature(b)]));
-      seenPendingModulesRef.current = seen;
-      return;
-    }
-    for (const module of pending) {
-      const sig = signature(module);
-      if (seen.get(module.id) !== sig) {
-        seen.set(module.id, sig);
-        showToast(t('modulePendingApprovalNotice', { name: module.id }), 'warning', {
-          label: t('moduleReviewAction'),
-          onClick: () => {
-            if (showDesktopTabs) workspace.activateCentralTab('/central/detail');
-            else shell.openCentralPage(true);
-          },
-        });
+  const openModulePermissionSettings = useCallback(
+    (moduleId: string, permission?: string) => {
+      const base = `/central/modules/${encodeURIComponent(moduleId)}`;
+      const route = permission
+        ? `${base}?permission=${encodeURIComponent(permission)}`
+        : base;
+      if (dedicatedEntry) {
+        focusAndroidMainActivity(route);
+        return;
       }
+      if (showDesktopTabs) {
+        workspace.activateCentralTab(route);
+        return;
+      }
+      workspace.clearStack();
+      shell.openCentralPage(true, moduleId, permission);
+    },
+    [dedicatedEntry, showDesktopTabs, workspace, shell],
+  );
+
+  // Surface denied/rejected permission guidance through the unified
+  // PermissionApprovalDialog instead of a fleeting auto-dismissing toast.
+  const [dismissedGuideSeq, setDismissedGuideSeq] = useState(0);
+  const activePermissionGuide =
+    shell.lastPermissionGuide && shell.lastPermissionGuide.seq > dismissedGuideSeq
+      ? shell.lastPermissionGuide
+      : null;
+  const dismissPermissionGuide = useCallback(() => {
+    if (shell.lastPermissionGuide) {
+      setDismissedGuideSeq(shell.lastPermissionGuide.seq);
     }
-    for (const id of [...seen.keys()]) {
-      if (!pending.some((b) => b.id === id)) seen.delete(id);
-    }
-  }, [shell, shell.modules, shell.modulesLoaded, shell.url, showToast, t, showDesktopTabs, workspace]);
+  }, [shell.lastPermissionGuide]);
 
   // Non-tabbed global shortcut (Ctrl/Cmd + ,) for Android/browser mode.
   const handleFallbackShortcut = useCallback(
@@ -415,13 +408,15 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     currentModulesSeq,
   ]);
 
+  const effectiveNativeVibrancy = themeState.nativeVibrancy && !desktopChrome.windowState.fullscreen;
+  const effectiveGlassTier = detectGlassTier(effectiveNativeVibrancy);
   const themeSnapshot: RideThemeSnapshot = useMemo(
     () => ({
       mode: themeState.resolved,
-      nativeVibrancy: themeState.nativeVibrancy,
-      glassTier: themeState.glassTier,
+      nativeVibrancy: effectiveNativeVibrancy,
+      glassTier: effectiveGlassTier,
     }),
-    [themeState.resolved, themeState.nativeVibrancy, themeState.glassTier],
+    [themeState.resolved, effectiveNativeVibrancy, effectiveGlassTier],
   );
 
   const centralLabel = shell.remoteUrl || t('centralLocal');
@@ -480,26 +475,8 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
         }),
         'warning',
       );
-      return;
     }
-    if (update.reason !== 'hot_reload') return;
-    for (const modId of update.changed_modules) {
-      const uiMod = update.ui_modules.find((m) => m.id === modId);
-      const openMod = workspace.findOpenModule(modId);
-      const modView = shell.modules.find((m) => m.id === modId);
-      if (uiMod || openMod || (modView && modView.enabled)) {
-        showToast(
-          t('moduleHotReloadedNotice', {
-            name: modId,
-            version: uiMod?.version ?? openMod?.version ?? modView?.version ?? '',
-          }),
-          'info',
-        );
-      } else {
-        showToast(t('moduleDisabledNotice', { name: modId }), 'info');
-      }
-    }
-  }, [shell.lastModulesUpdate, shell.modules, workspace, showToast, t]);
+  }, [shell.lastModulesUpdate, showToast, t]);
 
   const handleOpenEntry = useCallback(
     (moduleId: string) => {
@@ -522,17 +499,23 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
           return;
         }
         if (resolved.kind === 'central') {
+          const targetCentralPath = resolved.moduleId
+            ? resolved.permission
+              ? `/central/modules/${encodeURIComponent(resolved.moduleId)}?permission=${encodeURIComponent(resolved.permission)}`
+              : `/central/modules/${encodeURIComponent(resolved.moduleId)}`
+            : resolved.openDetail
+              ? '/central/detail'
+              : '/central';
           if (dedicatedEntry) {
-            const targetCentralPath = resolved.moduleId
-              ? `/central/modules/${encodeURIComponent(resolved.moduleId)}`
-              : resolved.openDetail
-                ? '/central/detail'
-                : '/central';
             focusAndroidMainActivity(targetCentralPath);
             return;
           }
-          if (!showDesktopTabs) workspace.clearStack();
-          shell.openCentralPage(Boolean(resolved.openDetail), resolved.moduleId);
+          if (showDesktopTabs) {
+            workspace.activateCentralTab(targetCentralPath);
+            return;
+          }
+          workspace.clearStack();
+          shell.openCentralPage(Boolean(resolved.openDetail), resolved.moduleId, resolved.permission);
           return;
         }
         if (showDesktopTabs) {
@@ -642,8 +625,25 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       },
       setTheme: shell.setTheme,
       setLocale: shell.setLocale,
+      ensurePermission: async (moduleId, permission, options) => {
+        if (!shell.bridge.permissionEnsure) {
+          throw new Error('Host permission queries are unavailable');
+        }
+        return shell.bridge.permissionEnsure(moduleId, permission, options);
+      },
+      openPermissionSettings: async (moduleId, permission) => {
+        openModulePermissionSettings(moduleId, permission);
+      },
     }),
-    [shell, navigate, workspace, dedicatedEntry, showDesktopTabs, i18n.language],
+    [
+      shell,
+      navigate,
+      workspace,
+      dedicatedEntry,
+      showDesktopTabs,
+      i18n.language,
+      openModulePermissionSettings,
+    ],
   );
 
   const showDedicatedEntryBoot =
@@ -702,31 +702,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       data-desktop-tabs={showDesktopTabs ? 'true' : undefined}
       className="relative flex h-full w-full flex-col overflow-hidden text-foreground"
     >
-      {showDesktopTabs && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none fixed inset-0"
-          style={{
-            zIndex: -1,
-            backgroundColor: 'var(--ride-winui-sheet-base)',
-          }}
-        />
-      )}
-
-      {viewKind !== 'workspace' && <div aria-hidden="true" className="ride-ambient-canvas" />}
-
-      {showDesktopTabs && viewKind === 'workspace' && contentTopOffsetPx > 0 && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none fixed inset-x-0 top-0 overflow-hidden"
-          style={{ height: contentTopOffsetPx, zIndex: -1 }}
-        >
-          <div
-            className="ride-ambient-canvas"
-            style={{ position: 'absolute', inset: '0 0 auto 0', height: '100vh' }}
-          />
-        </div>
-      )}
+      <div aria-hidden="true" className="ride-ambient-canvas" />
 
       {showDesktopTabs && (workspace.frames.length > 0 || viewKind === 'workspace') && (
         <ViewLayer
@@ -827,7 +803,10 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
 
       <PermissionApprovalDialog
         pending={shell.pendingPermissions}
+        guide={activePermissionGuide}
         onResolve={shell.resolvePermission}
+        onOpenSettings={openModulePermissionSettings}
+        onDismissGuide={dismissPermissionGuide}
       />
 
       <DesktopWindowChromeOverlay

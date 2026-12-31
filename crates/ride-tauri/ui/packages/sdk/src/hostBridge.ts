@@ -7,6 +7,8 @@ import {
   type HostLayoutMeta,
   type LocalePreference,
   type NavigationStateSnapshot,
+  type PermissionEnsureOptions,
+  type PermissionEnsureResult,
   type PlatformName,
   type RideModuleSdk,
   type RideShellPreferences,
@@ -21,6 +23,9 @@ export type HostBridgeRpcKind =
   | 'navigation:goBack'
   | 'preferences:setTheme'
   | 'preferences:setLocale'
+  | 'permissions:check'
+  | 'permissions:ensure'
+  | 'permissions:openSettings'
   | 'layout:getInsets';
 
 export interface HostBridgeEnvPayload {
@@ -97,6 +102,7 @@ function detectInitialTheme(): RideThemeSnapshot {
 }
 
 const RPC_TIMEOUT_MS = 30_000;
+const PERMISSION_ENSURE_TIMEOUT_MS = 130_000;
 
 function isTargetableOrigin(origin: string | null): origin is string {
   return Boolean(
@@ -314,7 +320,11 @@ export function connectHostBridge(): RideModuleSdk {
     }
   };
 
-  const call = <T>(kind: HostBridgeRpcKind, payload?: unknown): Promise<T> => {
+  const call = <T>(
+    kind: HostBridgeRpcKind,
+    payload?: unknown,
+    timeoutMs = RPC_TIMEOUT_MS,
+  ): Promise<T> => {
     if (!hostSource || typeof hostSource.postMessage !== 'function') {
       return Promise.reject(new Error('Ride host bridge is not connected'));
     }
@@ -326,7 +336,7 @@ export function connectHostBridge(): RideModuleSdk {
         const idx = queuedRpcs.findIndex((item) => item.id === id);
         if (idx >= 0) queuedRpcs.splice(idx, 1);
         reject(new Error('Host bridge call timed out'));
-      }, RPC_TIMEOUT_MS);
+      }, timeoutMs);
       pending.set(id, {
         resolve: (value) => resolve(value as T),
         reject,
@@ -397,6 +407,26 @@ export function connectHostBridge(): RideModuleSdk {
         if (hasHostPreferences) cb({ ...currentPreferences });
         return () => preferenceListeners.delete(cb);
       },
+    },
+    permissions: {
+      check: (permission: string) =>
+        call<PermissionEnsureResult>('permissions:check', { permission }),
+      ensure: (permission: string, options?: PermissionEnsureOptions) =>
+        call<PermissionEnsureResult>(
+          'permissions:ensure',
+          {
+            permission,
+            ...(options?.mode ? { mode: options.mode } : {}),
+            ...(options?.detail != null ? { detail: options.detail } : {}),
+            ...(options?.guide ? { guide: true } : {}),
+          },
+          PERMISSION_ENSURE_TIMEOUT_MS,
+        ),
+      openSettings: (permission?: string, moduleId?: string) =>
+        call<void>('permissions:openSettings', {
+          ...(permission ? { permission } : {}),
+          ...(moduleId ? { moduleId } : {}),
+        }),
     },
     layout: {
       getSafeAreaInsets: () => ({

@@ -5,30 +5,34 @@
 
 use super::*;
 
-impl bindings::ride::kernel::sys::Host for HostState {
-    /// What this instance can say about the machine it runs on. Everything
-    /// here is either the process's own answer (cwd, os, arch) or the
-    /// connection the call arrived on; which engine this instance is has
-    /// moved to the kernel's `/api/version`, the one door that answers it.
-    fn env(&mut self) -> sys::SysEnv {
-        let host_env = self.module_ctx.allows(crate::foundation::VIRTUAL_HOST_ENV);
-        let connect_id = self.bus.connect_id();
-        let cwd = if host_env {
-            crate::host::host_working_dir()
-        } else {
-            "/module".into()
+impl HostState {
+    pub(super) fn build_node_info(&self) -> sys::NodeInfo {
+        let assets_dir = self
+            .module_ctx
+            .assets_dir
+            .as_ref()
+            .filter(|dir| dir.is_dir())
+            .map(|_| "/assets".to_string());
+        let role = match self.module_ctx.role {
+            NodeRole::Central => sys::NodeRole::Central,
+            NodeRole::Peer => sys::NodeRole::Peer,
         };
-        sys::SysEnv {
-            cwd,
+        sys::NodeInfo {
+            role,
+            home_dir: self.module_ctx.paths.root().display().to_string(),
+            user_home: crate::host::default_home_dir().display().to_string(),
+            assets_dir,
             os: std::env::consts::OS.into(),
             arch: std::env::consts::ARCH.into(),
-            machine_code: if host_env {
-                crate::host::host_machine_code()
-            } else {
-                String::new()
-            },
-            connect_id,
+            machine_code: crate::host::host_machine_code(),
+            connect_id: self.bus.connect_id(),
         }
+    }
+}
+
+impl bindings::ride::kernel::sys::Host for HostState {
+    fn info(&mut self) -> sys::NodeInfo {
+        self.build_node_info()
     }
 
     fn host_fs_path(&mut self, path: String) -> String {

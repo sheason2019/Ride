@@ -657,6 +657,20 @@ impl KernelRuntime {
         Ok(report)
     }
 
+    pub async fn ensure_permission(
+        &self,
+        package_id: &str,
+        request: crate::permissions::PermissionEnsureRequest,
+    ) -> Result<crate::permissions::PermissionEnsureResponse, KernelError> {
+        use crate::permission_broker::PermissionRpcExt;
+        let resp = self
+            .permission_channel()?
+            .ensure_permission(package_id, request)
+            .await?;
+        crate::permission_ensure::apply_ensure_response_locally(self.bus(), package_id, &resp);
+        Ok(resp)
+    }
+
     async fn sync_if_enabled(&self, report: ModuleReport) -> ModuleReport {
         if report.enabled {
             let _ = self.sync_modules().await;

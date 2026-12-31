@@ -1,11 +1,11 @@
 ---
 name: ride-module-authoring
-description: Write, validate, probe, maintain, and publish Ride modules (protocol 0.1.2): module.json, AsyncAPI 3.0 contracts, optional license.json open-source attribution, WASM/UI/TUI/Foundry modules, CLI self-discovery, local pack/install, and GHCR/oras publish.
+description: "Write, validate, probe, maintain, and publish Ride modules (protocol 0.1.2): module.json, AsyncAPI 3.0 contracts, optional license.json open-source attribution, WASM/UI/TUI/Foundry modules, CLI self-discovery, local pack/install, and GHCR/oras publish."
 ---
 
 # Ride Module Authoring (`protocol: "0.1.2"`)
 
-A Ride module is a single installable OCI package (`1 OCI Package = 1 Module`): a `module.json` manifest plus its `.wasm` component, optional `license.json` open-source attribution manifest, and optional `assets/` directory (or `packages` on a zero-WASM meta-package).
+A Ride module is a single installable OCI package (`1 OCI Package = 1 Module`): a `module.json` manifest plus its `.wasm` component, optional `license.json` open-source attribution manifest, and optional `assets/` directory.
 
 Everything an Agent needs to discover, build, validate, probe, debug, and maintain modules **without cloning the `ride` repository** is built directly into the `ride` CLI and Foundry runtime.
 
@@ -63,9 +63,12 @@ ride module export <module-id> ./draft
 | **Native WASM + Web UI** | Same as above + `wasi:http/handler@0.3.0` export + `assets: "ui"` (served on Central's single HTTP(S) port under `/mods/<ticket>/<storage_key>/*`) | Desktop GUI, remote Linux Central, Android embedded Central (pre-built OCI) | Rust + `wasm32-wasip3`; plain HTML/JS or optional framework build |
 | **Ratatui TUI View** | Guest WASM imports `ride:ratatui/host@0.1.2` and `ride:ratatui/dom@0.1.2` when `ctx.node-info().role == peer` and `ctx.has-extension("ride:ratatui@0.1.2")` | Desktop and remote Linux centrals with a Ratatui peer | Rust + `wasm32-wasip3` + `wit/deps/ratatui.wit` |
 | **Zero-Toolchain JS Module (Foundry)** | `wasm: "ride_js_runtime.wasm"`, `assets: "assets"` (`assets/main.js` + optional `assets/ui/**`) | Authored, checked, packed, installed, and probed live inside any Ride Agent via `foundry_*` tools (no CLI JS runtime bundle needed) | None (no Rust or Node toolchain required) |
-| **Zero-WASM Meta-Package** | `packages: [{ "package": "<canonical-id>", "version": "0.1.0" }]` (no `wasm` field) | Expands to preset module packages on install | None |
 
-Note: every executable module MUST declare `"wasm"`. Zero-WASM manifests without `"packages"` are rejected by `ModuleManifest::parse`.
+Note: every module MUST declare `"wasm"`. Zero-WASM manifests are rejected by `ModuleManifest::parse`.
+
+### Web UI Surface Convention (Transparent by Default)
+- **Default transparent background**: Embedded module web UIs (`assets/` served in a Shell iframe) should declare `<meta name="color-scheme" content="light dark">` and keep `html, body` transparent (`background: transparent`) while syncing `document.documentElement.style.colorScheme` to the host `ride:env` / `ride:theme` mode. That way sub-apps automatically inherit the desktop container's non-fullscreen frosted-glass vibrancy and fullscreen/mobile ambient canvas without double-tinting.
+- **Custom background opt-in**: When a module intentionally wants a custom backdrop color, declare `--ride-app-background: <color>` on `:root` (honored by `#root` in `@ride/std-ui`) or set an explicit background on the sub-app's root container.
 
 ### Minimal Rust WASM Bootstrap (Repo-Free)
 
@@ -160,6 +163,7 @@ Inside your module directory (containing `module.json`), run steps 1–4 verbati
     "channels": {
       "rpc": {
         "address": "my-module/rpc",
+        "description": "Handle My Module RPC requests",
         "x-default-permissions": "approve",
         "x-allow-list": [],
         "messages": {
@@ -199,6 +203,7 @@ Inside your module directory (containing `module.json`), run steps 1–4 verbati
         "x-mode": "request",
         "x-locality": "central",
         "x-optional": true,
+        "description": "Charge customer accounts when checkout actions run",
         "channel": { "$ref": "#/channels/upstreamBilling" },
         "messages": [{ "$ref": "#/channels/upstreamBilling/messages/request" }],
         "reply": {
@@ -210,6 +215,7 @@ Inside your module directory (containing `module.json`), run steps 1–4 verbati
         "action": "receive",
         "x-mode": "publish",
         "x-locality": "local",
+        "description": "Track agent lifecycle events to refresh local caches",
         "channel": { "$ref": "#/channels/agentEvents" },
         "messages": [{ "$ref": "#/channels/agentEvents/messages/event" }]
       },
@@ -217,6 +223,7 @@ Inside your module directory (containing `module.json`), run steps 1–4 verbati
         "action": "send",
         "x-mode": "virtual",
         "x-locality": "local",
+        "description": "Read and write project files inside the user workspace",
         "channel": { "$ref": "#/channels/kernelHostFs" }
       }
     }
@@ -229,9 +236,12 @@ Inside your module directory (containing `module.json`), run steps 1–4 verbati
 - `protocol` — Cargo-style SemVer requirement for `ride:kernel` (e.g. `"0.1.2"` or `"^0.1.2"`, evaluated via `version_satisfies` against the host's `PROTOCOL_VERSION`; pure `MAJOR.MINOR.PATCH` only, never `-dev`/`-rc` suffixes).
 - `shells` — optional declarative shell compatibility map `{ "<shell-id>": "<semver-req>" }` (e.g. `{ "tauri": "^0.1.0", "ratatui": "^0.1.0" }`). Omit for headless/backend-only modules or when targeting `<= v0.1.2-rc.2` hosts (which rejected unknown top-level keys); mismatched shells surface gentle warnings rather than hard-blocking execution.
 - `essential` — platform modules only. Third-party modules must not declare `"essential": true`.
-- `wasm` — module-relative `.wasm` path (omitted only on zero-WASM meta-packages declaring `packages`).
+- `wasm` — module-relative `.wasm` path (required for every module).
 - `assets` — optional relative directory unpacked read-only to `/assets` in the sandbox.
 - `asyncapi` — AsyncAPI 3.0.0 contract (`channels` + `operations`). Every inbound subscription (`"action": "receive"`) and outbound call (`"action": "send"`) must be declared with `x-mode` (`request`, `request_stream`, `gather`, `publish`, `liveliness`, `virtual`), `x-locality`, and optional `"x-optional": true` (marks an outbound `request`/`request_stream` call optional so a missing upstream provider does not block activation).
+- **Permission descriptions (shown in GUI/TUI settings & runtime approval prompts)**:
+  - Authority channels (permissions you provide): set `channels.<key>.description` explaining what capability this channel provides.
+  - External permission operations (permissions you use): set `operations.<name>.description` (or `summary`) explaining **why** this module needs that permission. `ride module check` emits non-blocking warnings when either is missing.
 - **`x-locality` guidance**:
   - `"central"` — Central-only RPC/stream endpoints (`<ns>/rpc`, `agent/ext/tool-execute/<id>`, `kernel/config/*`).
   - `"any"` — cross-node `gather` / `publish` channels (`chat/ext/miniapps`, `tauri/ext/entries`, live event broadcasts).
@@ -307,7 +317,7 @@ Advertise MiniApp entries inside Chat's MiniApp panel:
 - `agent/ext/instruction` (`gather`, `x-locality: "local"`): request `{ "agent_id": "...", "group": null, "context_window": 128000 }`; reply `{ "sections": [{ "id": "...", "priority": 50, "content": "..." }] }`.
 
 ### Kernel Virtual, Config, State & Lifecycle Channels
-- **Virtual host permissions** (`"action": "send"`, `"x-mode": "virtual"`, `"x-locality": "local"`, approval-gated, no bus payload): `kernel/host/fs` (mounts host filesystem at `/host`), `kernel/host/exec` (`process.spawn`), `kernel/host/env` (`sys.env`), `kernel/clipboard/read`, `kernel/clipboard/write`.
+- **Virtual host permissions** (`"action": "send"`, `"x-mode": "virtual"`, `"x-locality": "local"`, approval-gated, no bus payload): `kernel/host/fs` (mounts host filesystem at `/host`), `kernel/host/exec` (`process.spawn`), `kernel/clipboard/read`, `kernel/clipboard/write`.
 - **Shared config** (`kernel/config/<section>`, `request`, `central`, approval-gated):
   - Read: `{"op":"get"}` → section JSON value (or `null` if unset).
   - Write: `{"op":"set","value":<json>}` → writes `<home>/config.json` and publishes `{"sections":["<section>"]}` on `kernel/config/changed`.

@@ -147,7 +147,6 @@ describe('HashRouter persistence across boot hydration and sync', () => {
         version: '0.1.0',
         enabled: true,
         explicit: true,
-        pending_permissions: [],
         required_permissions: [],
         essential: false,
         order: 10,
@@ -211,7 +210,9 @@ describe('HashRouter persistence across boot hydration and sync', () => {
     const iframe = (await screen.findByTestId(
       'module-frame-iframe-demo-provider--abc123',
     )) as HTMLIFrameElement;
-    expect(screen.queryByTestId('not-found-screen')).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByTestId('not-found-screen')).not.toBeInTheDocument();
+    });
     const { sdk } = attachModuleFrameGuest(iframe);
     expect(sdk.navigation.getState?.()?.activeAppPath).toBe(
       '/m/ghcr.io%2Fexample%2Fdemo-provider/models',

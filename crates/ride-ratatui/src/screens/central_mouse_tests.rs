@@ -113,21 +113,17 @@ fn sample_screen() -> CentralScreen {
         enabled: true,
         disabled: false,
         explicit: true,
-        is_meta: false,
-        dependencies: vec![],
         defined_permissions: vec![],
         required_permissions: vec![PermissionGrantView {
-            permission: "kernel/host/fs".into(),
+            permission: "kernel/host/exec".into(),
             provider: String::new(),
-            description: "fs".into(),
+            description: "exec".into(),
             reason: String::new(),
             default_permission: ride_kernel::DefaultPermission::Approve,
             optional: false,
             in_allow_list: false,
             decision: Some(PermissionDecision::Ask),
-            pending: false,
         }],
-        pending_permissions: vec![],
         has_wasm: true,
         has_assets: false,
         essential: false,
@@ -188,7 +184,7 @@ fn mouse_navigates_central_list_detail_module_permissions_and_modals() {
         s.handle_mouse(left_click(px, py), true),
         CentralAction::SetPermissionGrant {
             module: "local/demo".into(),
-            permission: "kernel/host/fs".into(),
+            permission: "kernel/host/exec".into(),
             decision: PermissionDecision::Allow,
         }
     );
@@ -822,7 +818,7 @@ fn modern_filter_input_and_module_detail_upgrade_work() {
     let perm_lines: Vec<&str> = mod_text.lines().collect();
     let perm_idx = perm_lines
         .iter()
-        .position(|l| l.contains("kernel/host/fs"))
+        .position(|l| l.contains("kernel/host/exec"))
         .expect("missing permission row");
     assert!(
         perm_lines[perm_idx].contains("允许")
@@ -832,7 +828,7 @@ fn modern_filter_input_and_module_detail_upgrade_work() {
         perm_lines[perm_idx]
     );
     assert!(
-        perm_lines[perm_idx + 1].trim() == "fs",
+        perm_lines[perm_idx + 1].trim() == "exec",
         "permission description must sit on line 2:\n{}",
         perm_lines[perm_idx + 1]
     );

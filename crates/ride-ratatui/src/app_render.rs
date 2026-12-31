@@ -265,8 +265,78 @@ fn render_pending_permission_modal(
         return;
     }
     apply_backdrop_scrim(frame.buffer_mut(), area, theme);
-    let mw = area.width.saturating_sub(8).clamp(28, 76);
-    let mh = 13u16.min(area.height.saturating_sub(2));
+    let mw = area.width.saturating_sub(4).clamp(28, 78);
+    let inner_w = mw.saturating_sub(4);
+    let title = if pending.len() > 1 {
+        format!("权限审批 (1/{})", pending.len())
+    } else {
+        "权限审批".to_string()
+    };
+    let desc = if !req.description.is_empty() {
+        req.description.clone()
+    } else {
+        crate::screens::describe_permission_zh(&req.permission)
+    };
+    let mut lines = Vec::new();
+    if !desc.is_empty() {
+        lines.push(h::text(
+            desc.clone(),
+            DomStyle::col().fg(Tone::Warning).bold(),
+        ));
+    }
+    lines.push(h::text(
+        format!("模块: {}  ·  权限: {}", req.caller, req.permission),
+        DomStyle::col().fg(Tone::Default),
+    ));
+    if let Some(detail) = &req.detail {
+        lines.push(h::text(
+            format!("操作: {detail}"),
+            DomStyle::col().fg(Tone::Accent).bold(),
+        ));
+    }
+    if !req.reason.is_empty() && req.reason != desc {
+        lines.push(h::text(req.reason.clone(), DomStyle::col().fg(Tone::Muted)));
+    }
+    lines.push(h::text("", DomStyle::col()));
+    let mk_btn = |id: &str, label: &str, tone: Tone| {
+        use unicode_width::UnicodeWidthStr;
+        h::rich_text(
+            vec![crate::engine::TextSpan::styled(label, tone).bold()],
+            DomStyle::row().w(label.width() as u16).h(1).with_id(id),
+        )
+    };
+    if inner_w >= 70 {
+        lines.push(h::row(
+            DomStyle::row().h(1).gap(2),
+            vec![
+                mk_btn("perm:allow-once", "[1] 仅本次允许", Tone::Accent),
+                mk_btn("perm:allow-always", "[2] 始终允许", Tone::Success),
+                mk_btn("perm:deny-once", "[3/Esc] 拒绝", Tone::Warning),
+                mk_btn("perm:deny-always", "[4] 始终拒绝", Tone::Error),
+                mk_btn("perm:open-settings", "[5] 权限设置", Tone::Secondary),
+            ],
+        ));
+    } else {
+        lines.push(h::row(
+            DomStyle::row().h(1).gap(2),
+            vec![
+                mk_btn("perm:allow-once", "[1] 仅本次允许", Tone::Accent),
+                mk_btn("perm:allow-always", "[2] 始终允许", Tone::Success),
+            ],
+        ));
+        lines.push(h::row(
+            DomStyle::row().h(1).gap(2),
+            vec![
+                mk_btn("perm:deny-once", "[3/Esc] 拒绝", Tone::Warning),
+                mk_btn("perm:deny-always", "[4] 始终拒绝", Tone::Error),
+                mk_btn("perm:open-settings", "[5] 权限设置", Tone::Secondary),
+            ],
+        ));
+    }
+    let mh = (lines.len() as u16)
+        .saturating_add(4)
+        .max(10)
+        .min(area.height.saturating_sub(2));
     let rect = Rect::new(
         area.x + (area.width.saturating_sub(mw)) / 2,
         area.y + (area.height.saturating_sub(mh)) / 2,
@@ -274,60 +344,6 @@ fn render_pending_permission_modal(
         mh,
     );
     frame.render_widget(Clear, rect);
-    let title = if pending.len() > 1 {
-        format!("权限审批 (1/{})", pending.len())
-    } else {
-        "权限审批".to_string()
-    };
-    let mut lines = vec![
-        h::text(
-            format!("调用方: {}", req.caller),
-            DomStyle::col().fg(Tone::Default).bold(),
-        ),
-        h::text(
-            format!("权限:   {}", req.permission),
-            DomStyle::col().fg(Tone::Warning).bold(),
-        ),
-    ];
-    if req.call_chain.len() > 1 {
-        lines.push(h::text(
-            format!("调用链: {}", req.call_chain.join(" → ")),
-            DomStyle::col().fg(Tone::Muted),
-        ));
-    }
-    if !req.description.is_empty() {
-        lines.push(h::text(
-            format!("说明:   {}", req.description),
-            DomStyle::col().fg(Tone::Default),
-        ));
-    }
-    if let Some(detail) = &req.detail {
-        lines.push(h::text(
-            format!("详情:   {detail}"),
-            DomStyle::col().fg(Tone::Default),
-        ));
-    }
-    lines.push(h::text("", DomStyle::col()));
-    let buttons = [
-        ("perm:allow-once", "[1] 仅本次允许", Tone::Accent),
-        ("perm:allow-always", "[2] 始终允许", Tone::Success),
-        ("perm:deny-once", "[3/Esc] 拒绝", Tone::Warning),
-        ("perm:deny-always", "[4] 始终拒绝", Tone::Error),
-    ];
-    let btn_row = h::row(
-        DomStyle::row().h(1).gap(2),
-        buttons
-            .iter()
-            .map(|&(id, label, tone)| {
-                use unicode_width::UnicodeWidthStr;
-                h::rich_text(
-                    vec![crate::engine::TextSpan::styled(label, tone).bold()],
-                    DomStyle::row().w(label.width() as u16).h(1).with_id(id),
-                )
-            })
-            .collect(),
-    );
-    lines.push(btn_row);
     let pane = h::col(
         DomStyle::col()
             .bg(SurfaceTone::Modal)
@@ -435,6 +451,60 @@ fn draw_slot(
             let hits_ref = fault_hits.unwrap_or(&mut local_hits);
             render_vnode_interactive(frame, viewport, theme, pane, hits_ref, hover_pos);
             None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    #[test]
+    fn pending_permission_modal_shows_all_five_buttons_detail_and_reason_at_80x24_and_64x24() {
+        let pending = vec![ride_kernel::PendingApprovalRequest {
+            request_id: "req-1".into(),
+            caller: "ghcr.io/sheason2019/ride-std-ext-dispatch".into(),
+            provider: "host/kernel".into(),
+            permission: "kernel/host/fs".into(),
+            description: String::new(),
+            reason: "读取工作区文件以完成工具调用".into(),
+            detail: Some("open src/main.rs".into()),
+            call_chain: vec!["ghcr.io/sheason2019/ride-std-ext-dispatch".into()],
+            channel: Some("kernel/host/fs".into()),
+            created_at_ms: 1,
+            expires_at_ms: 2,
+        }];
+        let theme = SurfaceTheme::dark(None);
+        for (w, h) in [(80, 24), (64, 24)] {
+            let backend = TestBackend::new(w, h);
+            let mut terminal = Terminal::new(backend).unwrap();
+            let mut hits = HostHitMap::default();
+            terminal
+                .draw(|frame| {
+                    render_pending_permission_modal(
+                        frame,
+                        frame.area(),
+                        &pending,
+                        &theme,
+                        &mut hits,
+                        None,
+                    );
+                })
+                .unwrap();
+            let text = crate::screens::central_tests::buf_to_text(terminal.backend().buffer());
+            assert!(text.contains("open src/main.rs"), "{w}x{h}:\n{text}");
+            assert!(
+                text.contains("读取工作区文件以完成工具调用"),
+                "{w}x{h}:\n{text}"
+            );
+            assert!(text.contains("[5] 权限设置"), "{w}x{h}:\n{text}");
+            let has_settings_hit = hits
+                .targets
+                .iter()
+                .any(|(_, id)| id == "perm:open-settings");
+            assert!(has_settings_hit, "{w}x{h}: missing perm:open-settings hit");
         }
     }
 }

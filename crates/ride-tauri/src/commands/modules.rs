@@ -1,7 +1,6 @@
 use ride_kernel::auth::{PeerCredential, stored_token};
 use ride_kernel::module::{
     BatchInstallReport, CandidateCatalogSnapshot, CandidateSourceView, ModuleReport, ModuleView,
-    RemoteModulePreview,
 };
 use ride_kernel::{
     ClusterResourceSnapshot, KernelRuntime, ModuleRpcExt, ModuleSyncState, NodeResourceSnapshot,
@@ -42,12 +41,10 @@ pub async fn modules_list(state: State<'_, HostState>) -> Result<Vec<ModuleView>
 pub async fn module_install_bytes(
     state: State<'_, HostState>,
     bytes: Vec<u8>,
-    approve: Option<Vec<String>>,
 ) -> Result<ModuleReport, Failure> {
-    let approve = approve.unwrap_or_default();
     state
         .peer()?
-        .modules_install(bytes, &approve)
+        .modules_install(bytes, &[])
         .await
         .map_err(Failure::from)
 }
@@ -56,9 +53,7 @@ pub async fn module_install_bytes(
 pub async fn module_install_path(
     state: State<'_, HostState>,
     path: String,
-    approve: Option<Vec<String>>,
 ) -> Result<ModuleReport, Failure> {
-    let approve = approve.unwrap_or_default();
     let peer = state.peer()?;
     let payload = ride_kernel::module::prepare_local_install(
         std::path::Path::new(&path),
@@ -68,39 +63,24 @@ pub async fn module_install_path(
     .map_err(Failure::invalid)?;
     match payload {
         ride_kernel::module::LocalModulePayload::Path(abs) => peer
-            .modules_install_path(&abs.to_string_lossy(), &approve)
+            .modules_install_path(&abs.to_string_lossy(), &[])
             .await
             .map_err(Failure::from),
         ride_kernel::module::LocalModulePayload::Archive(bytes) => peer
-            .modules_install(bytes, &approve)
+            .modules_install(bytes, &[])
             .await
             .map_err(Failure::from),
     }
 }
 
 #[tauri::command]
-pub async fn module_inspect_remote(
-    state: State<'_, HostState>,
-    spec: String,
-) -> Result<RemoteModulePreview, Failure> {
-    state
-        .peer()?
-        .module_channel()?
-        .inspect_remote(&spec)
-        .await
-        .map_err(Failure::from)
-}
-
-#[tauri::command]
 pub async fn module_install_url(
     state: State<'_, HostState>,
     spec: String,
-    approve: Option<Vec<String>>,
 ) -> Result<ModuleReport, Failure> {
-    let approve = approve.unwrap_or_default();
     state
         .peer()?
-        .modules_install_url(&spec, &approve)
+        .modules_install_url(&spec, &[])
         .await
         .map_err(Failure::from)
 }
@@ -195,28 +175,14 @@ pub async fn candidate_upgrade(
 }
 
 #[tauri::command]
-pub async fn module_rollback(
-    state: State<'_, HostState>,
-    id: String,
-) -> Result<ModuleReport, Failure> {
-    state
-        .peer()?
-        .modules_rollback(&id)
-        .await
-        .map_err(Failure::from)
-}
-
-#[tauri::command]
 pub async fn module_set_enabled(
     state: State<'_, HostState>,
     id: String,
     enabled: bool,
-    approve: Option<Vec<String>>,
 ) -> Result<ModuleReport, Failure> {
-    let approve = approve.unwrap_or_default();
     state
         .peer()?
-        .modules_set_enabled(&id, enabled, &approve)
+        .modules_set_enabled(&id, enabled, &[])
         .await
         .map_err(Failure::from)
 }
@@ -653,6 +619,30 @@ pub async fn permission_set_grant(
         .map_err(Failure::from)
 }
 
+#[tauri::command]
+pub async fn permission_ensure(
+    state: State<'_, HostState>,
+    package_id: String,
+    permission: String,
+    mode: Option<ride_kernel::EnsureMode>,
+    detail: Option<String>,
+    guide: Option<bool>,
+) -> Result<ride_kernel::PermissionEnsureResponse, Failure> {
+    state
+        .peer()?
+        .ensure_permission(
+            &package_id,
+            ride_kernel::PermissionEnsureRequest {
+                permission,
+                mode: mode.unwrap_or_default(),
+                detail,
+                guide: guide.unwrap_or(false),
+            },
+        )
+        .await
+        .map_err(Failure::from)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -703,13 +693,14 @@ mod tests {
 
         let src_with_lic = tmp.join("src-with-lic");
         std::fs::create_dir_all(&src_with_lic).unwrap();
+        std::fs::write(src_with_lic.join("stub.wasm"), b"\0asm\x01\0\0\0").unwrap();
         std::fs::write(
             src_with_lic.join("module.json"),
             serde_json::json!({
                 "id": "local/demo-license-mod",
                 "version": "0.2.0",
                 "protocol": ride_kernel::PROTOCOL_VERSION,
-                "packages": [{ "package": "local/meta-child", "version": "0.1.0" }]
+                "wasm": "stub.wasm"
             })
             .to_string(),
         )
@@ -723,13 +714,14 @@ mod tests {
 
         let src_no_lic = tmp.join("src-no-lic");
         std::fs::create_dir_all(&src_no_lic).unwrap();
+        std::fs::write(src_no_lic.join("stub.wasm"), b"\0asm\x01\0\0\0").unwrap();
         std::fs::write(
             src_no_lic.join("module.json"),
             serde_json::json!({
                 "id": "local/scratch-mod",
                 "version": "0.1.0",
                 "protocol": ride_kernel::PROTOCOL_VERSION,
-                "packages": [{ "package": "local/meta-child", "version": "0.1.0" }]
+                "wasm": "stub.wasm"
             })
             .to_string(),
         )

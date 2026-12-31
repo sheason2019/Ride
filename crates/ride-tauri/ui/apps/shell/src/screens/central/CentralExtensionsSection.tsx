@@ -15,16 +15,15 @@ import {
   ProgressRing,
   TextField,
   cn,
+  useImeComposition,
 } from '@ride/ui';
 import type { ModuleSyncState, ModuleView } from '../../state/hostTypes';
 import { getModuleStatus } from '../../components/ModuleManagement';
 import {
-  hasPendingApprovals,
   isModuleUserDisabled,
   type ModuleManagerState,
 } from '../../state/useModuleManager';
 import { useBackHandler } from '../../state/backStack';
-import { findPendingDependencies } from './ModuleDetailView';
 
 export const INCOMPATIBLE_MESSAGE_PATTERN =
   /abi|mismatch|version|incompatib|protocol|state format|outdated/i;
@@ -86,13 +85,13 @@ export function CentralExtensionsSection({
   onRetrySync: () => Promise<void>;
 }) {
   const { t } = useTranslation();
+  const installIme = useImeComposition();
   const [incompatibleModuleName, setIncompatibleModuleName] = useState<string | null>(null);
   const [incompatibleDetailsOpen, setIncompatibleDetailsOpen] = useState(false);
   const [installOpen, setInstallOpen] = useState(false);
   const installInputRef = useRef<HTMLInputElement | null>(null);
   const installBusy = manager.busyName === '__install__';
   const installEmpty = !manager.specInput.trim();
-  const explicitModules = modules.filter((b) => b.explicit !== false);
 
   useEffect(() => {
     if (!installOpen) return;
@@ -175,13 +174,22 @@ export function CentralExtensionsSection({
         <div data-testid="central-extensions-header">
           <GlassSectionHeader
             title={t('modulesTitle')}
-            count={ready ? explicitModules.length : undefined}
+            count={ready ? modules.length : undefined}
             actions={
               ready ? (
                 <>
+                  <Button
+                    variant={onOpenCandidates ? 'tonal' : 'cobalt'}
+                    size="sm"
+                    data-testid="central-install-toggle-btn"
+                    onClick={openInstallDialog}
+                  >
+                    <Plus size={13} />
+                    <span>{t('moduleInstallTrigger')}</span>
+                  </Button>
                   {onOpenCandidates && (
                     <Button
-                      variant="tonal"
+                      variant="cobalt"
                       size="sm"
                       data-testid="central-candidates-open-btn"
                       onClick={onOpenCandidates}
@@ -190,15 +198,6 @@ export function CentralExtensionsSection({
                       <span>{t('candidateStoreTrigger')}</span>
                     </Button>
                   )}
-                  <Button
-                    variant="cobalt"
-                    size="sm"
-                    data-testid="central-install-toggle-btn"
-                    onClick={openInstallDialog}
-                  >
-                    <Plus size={13} />
-                    <span>{t('moduleInstallTrigger')}</span>
-                  </Button>
                 </>
               ) : undefined
             }
@@ -209,7 +208,7 @@ export function CentralExtensionsSection({
           <GlassSectionEmpty>{t('centralConnectModulesHint')}</GlassSectionEmpty>
         ) : (
           <>
-            {explicitModules.length === 0 ? (
+            {modules.length === 0 ? (
               <GlassSectionEmpty
                 action={
                   <Button
@@ -226,21 +225,10 @@ export function CentralExtensionsSection({
                 {t('modulesEmpty')}
               </GlassSectionEmpty>
             ) : (
-              explicitModules.map((module) => {
+              modules.map((module) => {
                 const isBusy = manager.busyName === module.id;
                 const isIncompatible = incompatibleModules.has(module.id);
                 const status = getModuleStatus(t, module, isIncompatible);
-                const pendingDeps = findPendingDependencies(module, modules);
-                const approvalTarget = hasPendingApprovals(module)
-                  ? module
-                  : (pendingDeps[0] ?? null);
-                const rowStatus =
-                  !isIncompatible &&
-                  !hasPendingApprovals(module) &&
-                  !module.last_error &&
-                  pendingDeps.length > 0
-                    ? { ...status, dotClass: 'bg-amber-500', label: t('moduleApprovalNeeded') }
-                    : status;
 
                 const rowContent = (
                   <div
@@ -255,9 +243,9 @@ export function CentralExtensionsSection({
                     >
                       <span
                         role="img"
-                        aria-label={rowStatus.label}
-                        title={rowStatus.label}
-                        className={cn('size-2 shrink-0 rounded-full', rowStatus.dotClass)}
+                        aria-label={status.label}
+                        title={status.label}
+                        className={cn('size-2 shrink-0 rounded-full', status.dotClass)}
                       />
                       <div className="min-w-0 flex-1">
                         <div className="break-all font-mono text-[13px] leading-snug font-medium text-foreground">
@@ -278,19 +266,8 @@ export function CentralExtensionsSection({
                           onClick={() => openIncompatibleDialog(module.id)}
                           className="pointer-events-auto ride-pressable inline-flex items-center rounded-md px-2 py-1 text-xs font-medium text-amber-600 dark:text-amber-400 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                         >
-                          {rowStatus.label}
+                          {status.label}
                         </button>
-                      )}
-                      {approvalTarget && (
-                        <Button
-                          variant="cobalt"
-                          size="sm"
-                          data-testid={`module-approve-row-btn-${module.id}`}
-                          className="pointer-events-auto"
-                          onClick={() => manager.setApprovalModule(approvalTarget)}
-                        >
-                          {t('moduleApprove')}
-                        </Button>
                       )}
                       <ChevronRight
                         size={15}
@@ -385,7 +362,9 @@ export function CentralExtensionsSection({
               manager.setSpecInput(e.target.value);
               if (manager.installError) manager.setInstallError('');
             }}
+            {...installIme.compositionProps}
             onKeyDown={(e) => {
+              if (installIme.isComposingKeyDown(e)) return;
               if (e.key === 'Enter') void submitInstall();
             }}
           />
@@ -465,7 +444,7 @@ export function CentralExtensionsSection({
         {incompatibleModule && (
           <div data-testid="module-incompatible-dialog" className="flex flex-col gap-2.5">
             <div className="flex items-center justify-between rounded-xl bg-glass-inset px-3 py-2 text-xs">
-              <span className="font-medium text-foreground">{incompatibleModule.id}</span>
+              <span className="font-mono font-medium text-foreground">{incompatibleModule.id}</span>
               <span className="font-mono text-muted-foreground tabular-nums">
                 {incompatibleModule.version}
               </span>

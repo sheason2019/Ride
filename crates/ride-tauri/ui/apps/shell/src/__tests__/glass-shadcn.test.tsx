@@ -136,32 +136,34 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       'utf8',
     );
     expect(glassCss).toContain('.ride-ambient-canvas');
-    expect(glassCss).toContain(':root[data-native-vibrancy="true"]');
+    expect(glassCss).toContain(':root[data-native-vibrancy="true"]:not([data-fullscreen="true"])');
     expect(glassCss).toContain('background: transparent !important;');
-    expect(glassCss).toContain(':root[data-native-vibrancy="true"] .ride-ambient-canvas');
+    expect(glassCss).toContain(
+      ':root[data-native-vibrancy="true"]:not([data-fullscreen="true"]) .ride-ambient-canvas',
+    );
     expect(glassCss).toContain('linear-gradient(');
     expect(glassCss).toContain('background-color: var(--ride-vibrancy-canvas-tint, transparent);');
     // Vibrancy-tier values now live in the generated tokens.css (single
     // source in generate-tokens.ts), not hand-written in glass.css.
-    expect(tokensCss).toContain('--ride-vibrancy-canvas-tint: rgb(245 247 252 / 0.62);');
-    expect(tokensCss).toContain('--ride-vibrancy-canvas-tint: rgb(10 14 24 / 0.68);');
+    expect(tokensCss).toContain('--ride-vibrancy-canvas-tint: rgb(245 248 255 / 0.46);');
+    expect(tokensCss).toContain('--ride-vibrancy-canvas-tint: rgb(12 16 26 / 0.44);');
     expect(tokensCss).toContain('--glass-pane-vellum-bg: rgb(18 23 36 / 0.58);');
-    expect(tokensCss).toContain('--glass-pane-card-bg: rgb(250 251 255 / 0.62);');
+    expect(tokensCss).toContain('--glass-pane-card-bg: rgb(252 253 255 / 0.68);');
     expect(tokensCss).toContain('--glass-pane-amber-bg: rgb(254 238 198 / 0.58);');
     expect(tokensCss).toContain('--glass-pane-rose-bg: rgb(254 226 232 / 0.58);');
     expect(tokensCss).toContain(
       '--glass-pane-card-shadow: 0 10px 32px -8px rgb(15 23 42 / 0.12), 0 2px 8px -2px rgb(15 23 42 / 0.06);',
     );
     expect(tokensCss).toContain('--glass-pane-card-backdrop: blur(28px) saturate(165%);');
-    expect(tokensCss).toContain('--glass-pane-card-bg: rgb(22 28 45 / 0.68);');
+    expect(tokensCss).toContain('--glass-pane-card-bg: rgb(22 28 45 / 0.72);');
     expect(tokensCss).toContain('--glass-pane-amber-bg: rgb(72 44 12 / 0.60);');
     expect(tokensCss).toContain('--glass-pane-rose-bg: rgb(78 20 34 / 0.62);');
     expect(tokensCss).toContain(
       '--glass-pane-card-shadow: 0 14px 38px -10px rgb(0 0 0 / 0.48), 0 2px 10px -2px rgb(0 0 0 / 0.28);',
     );
     expect(tokensCss).toContain('--glass-pane-card-backdrop: blur(28px) saturate(160%);');
-    expect(tokensCss.match(/--glass-pane-card-bg:\s*rgb\(22 28 45 \/ 0\.68\);/g)).toHaveLength(2);
-    expect(tokensCss.match(/--ride-vibrancy-canvas-tint:\s*rgb\(10 14 24 \/ 0\.68\);/g)).toHaveLength(2);
+    expect(tokensCss.match(/--glass-pane-card-bg:\s*rgb\(22 28 45 \/ 0\.72\);/g)).toHaveLength(2);
+    expect(tokensCss.match(/--ride-vibrancy-canvas-tint:\s*rgb\(12 16 26 \/ 0\.44\);/g)).toHaveLength(2);
     expect(tokensCss.match(/--glass-pane-card-backdrop:\s*blur\(28px\) saturate\(160%\);/g)).toHaveLength(2);
     expect(glassCss).not.toContain('--glass-pane-card-bg:');
     expect(glassCss).not.toContain('0 0 0 1px');
@@ -478,13 +480,20 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       path.resolve(import.meta.dirname, '../App.tsx'),
       'utf8',
     );
-    expect(appTsx).toContain("viewKind !== 'workspace' && <div aria-hidden=\"true\" className=\"ride-ambient-canvas\" />");
+    expect(appTsx).toContain('<div aria-hidden="true" className="ride-ambient-canvas" />');
+    expect(appTsx).not.toContain('--ride-winui-sheet-base');
 
     const guestBootstrapTsx = fs.readFileSync(
       path.resolve(import.meta.dirname, '../../../../../../ride-std/ui/src/shared/bootstrap.tsx'),
       'utf8',
     );
-    expect(guestBootstrapTsx).toContain('className="ride-ambient-canvas"');
+    expect(guestBootstrapTsx).toContain('isStandalone && <div aria-hidden="true" className="ride-ambient-canvas" />');
+
+    const guestModuleCss = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../../../../../../ride-std/ui/src/styles/module.css'),
+      'utf8',
+    );
+    expect(guestModuleCss).toContain('background-color: var(--ride-app-background, transparent);');
   });
 
   it('renders CentralAppSettingsButton trigger as TopFab and popover with unified borderless glass-pane-overlay', async () => {

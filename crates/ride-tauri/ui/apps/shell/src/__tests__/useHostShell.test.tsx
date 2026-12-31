@@ -415,20 +415,17 @@ describe('useHostShell Tier-1 Central-first boot and explicit entry selection', 
 
     const installedModules: ModuleView[] = [
       {
-        id: 'ghcr.io/sheason2019/ride-std',
-        storage_key: 'ride-std--abc123',
+        id: 'ghcr.io/sheason2019/ride-std-chat',
+        storage_key: 'ride-std-chat--abc123',
         version: '0.1.2-dev.4',
         enabled: true,
         explicit: true,
-        is_meta: true,
         essential: false,
         order: 10,
         source: { kind: 'binary' },
         installed_at: '2026-12-24T00:00:00Z',
         last_error: null,
         required_permissions: [],
-        pending_permissions: [],
-        dependencies: [],
       },
     ];
 

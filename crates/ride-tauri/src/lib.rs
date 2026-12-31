@@ -102,7 +102,6 @@ pub fn run() {
         commands::modules::modules_list,
         commands::modules::module_install_bytes,
         commands::modules::module_install_path,
-        commands::modules::module_inspect_remote,
         commands::modules::module_install_url,
         commands::modules::module_install_batch,
         commands::modules::candidate_list,
@@ -111,7 +110,6 @@ pub fn run() {
         commands::modules::candidate_set_enabled,
         commands::modules::candidate_refresh,
         commands::modules::candidate_upgrade,
-        commands::modules::module_rollback,
         commands::modules::module_set_enabled,
         commands::modules::module_remove,
         commands::modules::module_version,
@@ -123,6 +121,7 @@ pub fn run() {
         commands::modules::permissions_pending,
         commands::modules::permission_resolve,
         commands::modules::permission_set_grant,
+        commands::modules::permission_ensure,
         commands::updater::app_update_check,
         commands::updater::app_update_install,
     ]);

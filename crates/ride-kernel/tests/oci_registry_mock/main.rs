@@ -436,11 +436,9 @@ async fn mock_oci_candidate_subscribe_head_refresh_gc_and_batch_install() {
 
     let safe_res = batch.results[0].report.as_ref().expect("safe report");
     assert!(safe_res.enabled);
-    assert!(safe_res.pending.is_empty());
 
     let risky_res = batch.results[1].report.as_ref().expect("risky report");
-    assert!(!risky_res.enabled);
-    assert_eq!(risky_res.pending, vec![VIRTUAL_HOST_FS.to_string()]);
+    assert!(risky_res.enabled);
 
     assert!(batch.results[2].report.is_none());
     assert!(batch.results[2].error.is_some());
@@ -488,21 +486,39 @@ async fn mock_oci_batch_install_handles_intra_batch_deps_and_refresh_failure() {
     let dep_id = format!("{reg_addr}/store/mod-dep");
     let consumer_id = format!("{reg_addr}/store/mod-consumer");
 
-    server::publish_module_with_perms(
+    server::publish_module_with_asyncapi_json(
         &state,
         "store/mod-dep",
         &dep_id,
         ("0.1.0", "0.1.0", ride_kernel::wasm::PROTOCOL_VERSION),
         b"export function mount() { return () => {}; }",
-        &[],
+        json!({
+            "asyncapi": "3.0.0",
+            "info": { "title": "mod-dep", "version": "0.1.0" },
+            "channels": {
+                "api": { "address": "store/dep/api", "x-default-permissions": "allow" }
+            },
+            "operations": {
+                "serve": { "action": "receive", "channel": { "$ref": "#/channels/api" }, "x-mode": "request" }
+            }
+        }),
     );
-    server::publish_meta_package(
+    server::publish_module_with_asyncapi_json(
         &state,
         "store/mod-consumer",
         &consumer_id,
-        "0.1.0",
-        "0.1.0",
-        json!([{ "package": dep_id }]),
+        ("0.1.0", "0.1.0", ride_kernel::wasm::PROTOCOL_VERSION),
+        b"export function mount() { return () => {}; }",
+        json!({
+            "asyncapi": "3.0.0",
+            "info": { "title": "mod-consumer", "version": "0.1.0" },
+            "channels": {
+                "api": { "address": "store/dep/api" }
+            },
+            "operations": {
+                "call": { "action": "send", "channel": { "$ref": "#/channels/api" }, "x-mode": "request" }
+            }
+        }),
     );
 
     let tmp = tempfile::tempdir().unwrap();
@@ -576,22 +592,58 @@ async fn mock_oci_candidate_upgrade_preserves_transitive_dep_explicit_flag() {
 
     let trans_dep_id = format!("{reg_addr}/store/trans-dep");
     let trans_parent_id = format!("{reg_addr}/store/trans-parent");
-    server::publish_module_with_perms(
+    let dep_asyncapi = json!({
+        "asyncapi": "3.0.0",
+        "info": { "title": "trans-dep", "version": "0.1.0" },
+        "channels": {
+            "api": { "address": "store/trans/api", "x-default-permissions": "allow" }
+        },
+        "operations": {
+            "serve": { "action": "receive", "channel": { "$ref": "#/channels/api" }, "x-mode": "request" }
+        }
+    });
+    server::publish_module_with_asyncapi_json(
         &state,
         "store/trans-dep",
         &trans_dep_id,
         ("0.1.0", "0.1.0", ride_kernel::wasm::PROTOCOL_VERSION),
         b"export function mount() { return () => {}; }",
-        &[],
+        dep_asyncapi.clone(),
     );
-    server::publish_meta_package(
+    server::publish_module_with_asyncapi_json(
         &state,
         "store/trans-parent",
         &trans_parent_id,
-        "0.1.0",
-        "0.1.0",
-        json!([{ "package": trans_dep_id }]),
+        ("0.1.0", "0.1.0", ride_kernel::wasm::PROTOCOL_VERSION),
+        b"export function mount() { return () => {}; }",
+        json!({
+            "asyncapi": "3.0.0",
+            "info": { "title": "trans-parent", "version": "0.1.0" },
+            "channels": {
+                "api": { "address": "store/trans/api" }
+            },
+            "operations": {
+                "call": { "action": "send", "channel": { "$ref": "#/channels/api" }, "x-mode": "request" }
+            }
+        }),
     );
+    let initial_catalog = json!({
+        "schema": 1,
+        "name": "Upgrade Store",
+        "modules": [{
+            "id": trans_dep_id,
+            "reference": format!("{trans_dep_id}:0.1.0"),
+            "name": "Trans Dep",
+            "version": "0.1.0",
+            "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
+            "provides_channels": ["store/trans/api"]
+        }]
+    });
+    server::publish_candidate_catalog(&state, "store/upgrade", &default_tag, &initial_catalog);
+    loader
+        .candidate_subscribe(&format!("{reg_addr}/store/upgrade"))
+        .await
+        .expect("subscribe initial catalog");
     loader
         .install_remote(&orch.bus(), &format!("{trans_parent_id}:0.1.0"), &[])
         .await
@@ -606,13 +658,13 @@ async fn mock_oci_candidate_upgrade_preserves_transitive_dep_explicit_flag() {
             .explicit
     );
 
-    server::publish_module_with_perms(
+    server::publish_module_with_asyncapi_json(
         &state,
         "store/trans-dep",
         &trans_dep_id,
         ("0.2.0", "0.2.0", ride_kernel::wasm::PROTOCOL_VERSION),
         b"export function mount() { return () => {}; }",
-        &[],
+        dep_asyncapi,
     );
     let upgrade_catalog = json!({
         "schema": 1,
@@ -622,16 +674,13 @@ async fn mock_oci_candidate_upgrade_preserves_transitive_dep_explicit_flag() {
             "reference": format!("{trans_dep_id}:0.2.0"),
             "name": "Trans Dep",
             "version": "0.2.0",
-            "protocol": ride_kernel::wasm::PROTOCOL_VERSION
+            "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
+            "provides_channels": ["store/trans/api"]
         }]
     });
     server::publish_candidate_catalog(&state, "store/upgrade", &default_tag, &upgrade_catalog);
-    loader
-        .candidate_subscribe(&format!("{reg_addr}/store/upgrade"))
-        .await
-        .expect("subscribe upgrade catalog");
     let upgraded = loader
-        .candidate_upgrade(&orch.bus(), false)
+        .candidate_upgrade(&orch.bus(), true)
         .await
         .expect("catalog upgrade upgrades transitive dep");
     assert_eq!(upgraded.succeeded, 1, "{upgraded:?}");
@@ -663,7 +712,7 @@ async fn inspect_remote_reports_pending_defines_and_provides_channels() {
             "info": { "title": "agent-preview", "version": "0.1.0" },
             "channels": {
                 "fs": { "address": "kernel/host/fs" },
-                "env": { "address": "kernel/host/env" },
+                "exec": { "address": "kernel/host/exec" },
                 "tools": {
                     "address": "acme/tools/exec",
                     "description": "Execute tools",
@@ -672,7 +721,7 @@ async fn inspect_remote_reports_pending_defines_and_provides_channels() {
             },
             "operations": {
                 "useFs": { "action": "send", "channel": { "$ref": "#/channels/fs" }, "x-mode": "virtual" },
-                "useEnv": { "action": "send", "channel": { "$ref": "#/channels/env" }, "x-mode": "virtual", "x-optional": true },
+                "useExec": { "action": "send", "channel": { "$ref": "#/channels/exec" }, "x-mode": "virtual", "x-optional": true },
                 "serveTools": { "action": "receive", "channel": { "$ref": "#/channels/tools" }, "x-mode": "request" }
             }
         }),

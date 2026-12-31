@@ -272,8 +272,8 @@ case ":${PATH}:" in
 esac
 
 case "$TAG" in
-    *-*) MODULE_REF="ghcr.io/sheason2019/ride-std:nightly" ;;
-    *) MODULE_REF="ghcr.io/sheason2019/ride-std" ;;
+    *-*) MODULE_REF="ghcr.io/sheason2019/ride-std-chat:nightly" ;;
+    *) MODULE_REF="ghcr.io/sheason2019/ride-std-chat" ;;
 esac
 
 say ""
