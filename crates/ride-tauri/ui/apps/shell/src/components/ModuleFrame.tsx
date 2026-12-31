@@ -410,7 +410,7 @@ export function ModuleFrame({
           title={mod.id}
           src={src || undefined}
           sandbox={MODULE_IFRAME_SANDBOX}
-          allow="clipboard-write"
+          allow="clipboard-write; microphone"
           onLoad={() => {
             frameLoadedRef.current = true;
             setLoadedFrameKey(frameKey);

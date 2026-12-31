@@ -12,7 +12,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { MODULE_CONFIGS, resolveModuleTargets } from "./package-ride-std.mjs";
 
-const ALL_UI_TARGETS = ["chat", "novel"];
+const ALL_UI_TARGETS = ["chat", "novel", "avatar"];
 
 function findRideBin(root, explicit) {
   if (explicit) return explicit;
@@ -51,12 +51,19 @@ export function classifyChange(relPath, moduleTarget = "ride-std") {
     return mods.length ? { modules: mods, uiTargets: ["novel"], metaOnly: false, wasmCrates: [] } : null;
   }
   if (
+    rel.startsWith("crates/ride-std/ui/src/avatar/") ||
+    rel.startsWith("crates/ride-std/ui/entries/avatar/")
+  ) {
+    const mods = keepActive(["ride-std-ext-avatar"]);
+    return mods.length ? { modules: mods, uiTargets: ["avatar"], metaOnly: false, wasmCrates: [] } : null;
+  }
+  if (
     rel.startsWith("crates/ride-std/ui/src/") ||
     rel.startsWith("crates/ride-tauri/ui/packages/sdk/src/") ||
     rel.startsWith("crates/ride-tauri/ui/packages/ui/src/") ||
     rel.startsWith("crates/ride-tauri/ui/packages/tokens/src/")
   ) {
-    const mods = keepActive(["ride-std-chat", "ride-std-ext-novel"]);
+    const mods = keepActive(["ride-std-chat", "ride-std-ext-novel", "ride-std-ext-avatar"]);
     const uiTargets = mods.map((m) => MODULE_CONFIGS[m]?.uiTarget).filter(Boolean);
     return mods.length ? { modules: mods, uiTargets, metaOnly: false, wasmCrates: [] } : null;
   }

@@ -24,6 +24,10 @@
       "version": "0.1.2-rc.2"
     },
     {
+      "package": "ghcr.io/sheason2019/ride-std-ext-avatar",
+      "version": "0.1.2-rc.2"
+    },
+    {
       "package": "ghcr.io/sheason2019/ride-std-ext-foundry",
       "version": "0.1.2-rc.2"
     }

@@ -5261,6 +5261,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ride-std-ext-avatar"
+version = "0.1.2-rc.2"
+dependencies = [
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tokio",
+ "wit-bindgen 0.64.1",
+]
+
+[[package]]
 name = "ride-std-ext-dispatch"
 version = "0.1.2-rc.2"
 dependencies = [

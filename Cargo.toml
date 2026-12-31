@@ -10,6 +10,7 @@ members = [
     "crates/ride-std-ext/ride-std-ext-mcp",
     "crates/ride-std-ext/ride-std-ext-time",
     "crates/ride-std-ext/ride-std-ext-novel",
+    "crates/ride-std-ext/ride-std-ext-avatar",
     "crates/ride-std-ext/ride-std-ext-foundry",
     "crates/ride-std-ext/ride-js-runtime",
     "crates/ride-ratatui",
@@ -146,6 +147,9 @@ opt-level = "s"
 opt-level = "s"
 
 [profile.release.package.ride-std-ext-foundry]
+opt-level = "s"
+
+[profile.release.package.ride-std-ext-avatar]
 opt-level = "s"
 
 [profile.release.package.rquickjs-sys]

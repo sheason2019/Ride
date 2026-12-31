@@ -1,0 +1,9 @@
+package ride:std-ext-avatar@0.1.0;
+
+world avatar-guest {
+    import ride:kernel/bus@0.1.2;
+    import ride:kernel/sys@0.1.2;
+    import wasi:clocks/monotonic-clock@0.3.0;
+    export ride:kernel/module-guest@0.1.2;
+    export wasi:http/handler@0.3.0;
+}

@@ -1,0 +1,77 @@
+{
+  "license": "MIT OR Apache-2.0",
+  "dependencies": [
+    {
+      "name": "three",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/mrdoob/three.js"
+    },
+    {
+      "name": "@pixiv/three-vrm",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/pixiv/three-vrm"
+    },
+    {
+      "name": "@pixiv/three-vrm-animation",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/pixiv/three-vrm"
+    },
+    {
+      "name": "Seed-san & VRM1_Constraint_Twist_Sample (on-demand sample models)",
+      "license": "VRM-Public-License-1.0",
+      "repository": "https://github.com/vrm-c/vrm-specification",
+      "notice": "Optional sample .vrm models are downloaded on demand from vrm-c/vrm-specification and pixiv/three-vrm under VRM Public License 1.0."
+    },
+    {
+      "name": "react",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/facebook/react"
+    },
+    {
+      "name": "lucide-react",
+      "license": "ISC",
+      "ecosystem": "npm",
+      "repository": "https://github.com/lucide-icons/lucide"
+    },
+    {
+      "name": "i18next",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/i18next/i18next"
+    },
+    {
+      "name": "schemars",
+      "license": "MIT",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/GREsau/schemars"
+    },
+    {
+      "name": "serde",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/serde-rs/serde"
+    },
+    {
+      "name": "serde_json",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/serde-rs/json"
+    },
+    {
+      "name": "tokio",
+      "license": "MIT",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/tokio-rs/tokio"
+    },
+    {
+      "name": "wit-bindgen",
+      "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/bytecodealliance/wit-bindgen"
+    }
+  ]
+}

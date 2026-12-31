@@ -100,6 +100,16 @@ export const MODULE_CONFIGS = {
     uiTarget: "novel",
     uiSource: "crates/ride-std/ui/dist/novel",
   },
+  "ride-std-ext-avatar": {
+    group: "ride-std-ext",
+    displayName: "3D AI Avatar",
+    category: "extensions",
+    tags: ["extension", "miniapp", "avatar", "vrm", "3d", "duplex"],
+    manifestPath: "crates/ride-std-ext/ride-std-ext-avatar/module.json",
+    description: "MiniCPM-o 5.5 full-duplex 3D VRM AI Avatar director and parameterized hybrid motion lab",
+    uiTarget: "avatar",
+    uiSource: "crates/ride-std/ui/dist/avatar",
+  },
   "ride-std-ext-foundry": {
     group: "ride-std-ext",
     displayName: "Module Foundry",

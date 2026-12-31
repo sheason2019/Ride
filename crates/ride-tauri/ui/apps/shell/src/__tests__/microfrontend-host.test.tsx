@@ -40,7 +40,7 @@ describe('Cross-Origin ModuleFrame & Thin @ride/sdk postMessage Bridge', () => {
     expect(sandboxTokens).not.toContain('allow-top-navigation');
     expect(sandboxTokens).not.toContain('allow-top-navigation-by-user-activation');
     expect(sandboxTokens).not.toContain('allow-modals');
-    expect(frameA.getAttribute('allow')).toBe('clipboard-write');
+    expect(frameA.getAttribute('allow')).toBe('clipboard-write; microphone');
     expect(frameA.getAttribute('src')).toBe('http://mod-a.localhost:17433/?v=sha-mod-a');
     expect(frameA.style.backgroundColor).toBe('transparent');
     fireEvent.load(frameA);

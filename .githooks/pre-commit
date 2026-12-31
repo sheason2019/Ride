@@ -66,7 +66,7 @@ if ! out=$(cargo clippy \
     -p ride-std-agent -p ride-std-provider \
     -p ride-std-peer -p ride-std-chat \
     -p ride-std-ext-dispatch -p ride-std-ext-subagents \
-    -p ride-std-ext-mcp -p ride-std-ext-time -p ride-std-ext-novel -p ride-std-ext-foundry -p ride-js-runtime \
+    -p ride-std-ext-mcp -p ride-std-ext-time -p ride-std-ext-novel -p ride-std-ext-avatar -p ride-std-ext-foundry -p ride-js-runtime \
     --target wasm32-wasip3 --tests --message-format short -- -D warnings 2>&1); then
     printf '%s\n' "$out" | grep -E ': (error|warning)' | head -25 >&2
     echo "" >&2
@@ -88,6 +88,7 @@ if ! out=$(jscpd --min-tokens 100 --format rust,typescript,tsx \
         crates/ride-std-ext/ride-std-ext-subagents/src \
         crates/ride-std-ext/ride-std-ext-mcp/src crates/ride-std-ext/ride-std-ext-time/src \
         crates/ride-std-ext/ride-std-ext-novel/src \
+        crates/ride-std-ext/ride-std-ext-avatar/src \
         crates/ride-std-ext/ride-std-ext-foundry/src \
         crates/ride-std-ext/ride-js-runtime/src \
         crates/ride-ratatui/src \

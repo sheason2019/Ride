@@ -1,0 +1,226 @@
+{
+  "id": "ghcr.io/sheason2019/ride-std-ext-avatar",
+  "version": "0.1.2-rc.2",
+  "protocol": "0.1.2",
+  "wasm": "ride_std_ext_avatar.wasm",
+  "assets": "ui/avatar",
+  "asyncapi": {
+    "asyncapi": "3.0.0",
+    "info": {
+      "title": "ride-std-ext-avatar",
+      "version": "0.1.2-rc.2",
+      "description": "3D VRM AI Avatar performance director MiniApp and Ride Agent extension supporting MiniCPM-o 5.5 full-duplex realtime WebSocket and parameterized hybrid motion."
+    },
+    "channels": {
+      "tauriExtEntries": {
+        "address": "tauri/ext/entries",
+        "description": "Advertise top-level 3D Avatar entry in the Ride shell"
+      },
+      "chatExtMiniapps": {
+        "address": "chat/ext/miniapps",
+        "description": "Discover MiniApp entries registered for ride-std-chat",
+        "messages": {
+          "reply": {
+            "payload": {
+              "type": "object",
+              "required": ["miniapps"],
+              "properties": {
+                "miniapps": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["id", "title", "path"],
+                    "properties": {
+                      "id": { "type": "string" },
+                      "title": { "type": "string" },
+                      "path": { "type": "string" }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "agentExtInstruction": {
+        "address": "agent/ext/instruction",
+        "messages": {
+          "request": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/InstructionRequest"
+            }
+          },
+          "reply": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/InstructionResponse"
+            }
+          }
+        }
+      },
+      "agentExtToolCatalog": {
+        "address": "agent/ext/tool-catalog",
+        "messages": {
+          "request": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ToolCatalogRequest"
+            }
+          },
+          "reply": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ToolCatalogResponse"
+            }
+          }
+        }
+      },
+      "agentExtToolExecuteSelf": {
+        "address": "agent/ext/tool-execute/ghcr.io/sheason2019/ride-std-ext-avatar",
+        "description": "Execute 3D Avatar performance directive and parameterized motion preset tools",
+        "x-default-permissions": "approve",
+        "x-allow-list": [
+          "ghcr.io/sheason2019/ride-std-agent"
+        ],
+        "messages": {
+          "request": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ToolExecuteRequest"
+            }
+          },
+          "reply": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ToolExecuteResponse"
+            }
+          }
+        }
+      },
+      "avatarRpc": {
+        "address": "avatar/rpc",
+        "description": "3D Avatar state, performance directive dispatch, settings, and parameterized preset RPC",
+        "x-default-permissions": "approve",
+        "x-allow-list": [
+          "ghcr.io/sheason2019/ride-std-ext-avatar"
+        ],
+        "messages": {
+          "request": {
+            "payload": { "type": "object" }
+          },
+          "reply": {
+            "payload": { "type": "object" }
+          }
+        }
+      },
+      "avatarStream": {
+        "address": "avatar/stream",
+        "description": "Live stream of clamped avatar performance directives, barge-in interrupts, and preset updates",
+        "x-default-permissions": "approve",
+        "x-allow-list": [
+          "ghcr.io/sheason2019/ride-std-ext-avatar"
+        ],
+        "messages": {
+          "request": {
+            "payload": { "type": "object" }
+          },
+          "event": {
+            "payload": { "type": "object" }
+          }
+        }
+      }
+    },
+    "operations": {
+      "onTauriEntriesGather": {
+        "action": "receive",
+        "channel": { "$ref": "#/channels/tauriExtEntries" },
+        "x-mode": "gather",
+        "x-locality": "any",
+        "summary": "Advertise the 3D Avatar top-level shell entry"
+      },
+      "onMiniappsGather": {
+        "action": "receive",
+        "channel": { "$ref": "#/channels/chatExtMiniapps" },
+        "x-mode": "gather",
+        "x-locality": "any",
+        "summary": "Advertise the 3D Avatar MiniApp entry in Chat",
+        "reply": {
+          "channel": { "$ref": "#/channels/chatExtMiniapps" },
+          "messages": [{ "$ref": "#/channels/chatExtMiniapps/messages/reply" }]
+        }
+      },
+      "onAgentInstruction": {
+        "action": "receive",
+        "channel": { "$ref": "#/channels/agentExtInstruction" },
+        "x-mode": "gather",
+        "x-locality": "local",
+        "summary": "Inject avatar performance director instructions and red-line constraints",
+        "reply": {
+          "channel": { "$ref": "#/channels/agentExtInstruction" },
+          "messages": [{ "$ref": "#/channels/agentExtInstruction/messages/reply" }]
+        }
+      },
+      "onAgentToolCatalog": {
+        "action": "receive",
+        "channel": { "$ref": "#/channels/agentExtToolCatalog" },
+        "x-mode": "gather",
+        "x-locality": "local",
+        "summary": "Register avatar_perform, avatar_upsert_preset, and avatar_state tools",
+        "reply": {
+          "channel": { "$ref": "#/channels/agentExtToolCatalog" },
+          "messages": [{ "$ref": "#/channels/agentExtToolCatalog/messages/reply" }]
+        }
+      },
+      "onAgentToolExecute": {
+        "action": "receive",
+        "channel": { "$ref": "#/channels/agentExtToolExecuteSelf" },
+        "x-mode": "request",
+        "x-locality": "central",
+        "summary": "Execute avatar director tools from Ride Agent",
+        "reply": {
+          "channel": { "$ref": "#/channels/agentExtToolExecuteSelf" },
+          "messages": [{ "$ref": "#/channels/agentExtToolExecuteSelf/messages/reply" }]
+        }
+      },
+      "handleAvatarRpc": {
+        "action": "receive",
+        "channel": { "$ref": "#/channels/avatarRpc" },
+        "x-mode": "request",
+        "x-locality": "central",
+        "summary": "Handle avatar state, directive, settings, and preset RPC requests",
+        "reply": {
+          "channel": { "$ref": "#/channels/avatarRpc" },
+          "messages": [{ "$ref": "#/channels/avatarRpc/messages/reply" }]
+        }
+      },
+      "callAvatarRpc": {
+        "action": "send",
+        "channel": { "$ref": "#/channels/avatarRpc" },
+        "x-mode": "request",
+        "x-locality": "central",
+        "summary": "Proxy Peer HTTP RPC requests to Central avatar/rpc",
+        "reply": {
+          "channel": { "$ref": "#/channels/avatarRpc" },
+          "messages": [{ "$ref": "#/channels/avatarRpc/messages/reply" }]
+        }
+      },
+      "handleAvatarStream": {
+        "action": "receive",
+        "channel": { "$ref": "#/channels/avatarStream" },
+        "x-mode": "request_stream",
+        "x-locality": "central",
+        "summary": "Stream live avatar performance directives and preset changes to Peers",
+        "reply": {
+          "channel": { "$ref": "#/channels/avatarStream" },
+          "messages": [{ "$ref": "#/channels/avatarStream/messages/event" }]
+        }
+      },
+      "callAvatarStream": {
+        "action": "send",
+        "channel": { "$ref": "#/channels/avatarStream" },
+        "x-mode": "request_stream",
+        "x-locality": "central",
+        "summary": "Subscribe to Central avatar/stream from Peer HTTP SSE",
+        "reply": {
+          "channel": { "$ref": "#/channels/avatarStream" },
+          "messages": [{ "$ref": "#/channels/avatarStream/messages/event" }]
+        }
+      }
+    }
+  }
+}

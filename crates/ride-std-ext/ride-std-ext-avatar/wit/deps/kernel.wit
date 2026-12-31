@@ -1,0 +1,223 @@
+package ride:kernel@0.1.2;
+
+/// Host identity and working environment (gated by `host_env`).
+interface sys {
+    enum node-role {
+        central,
+        peer,
+    }
+
+    record node-info {
+        role: node-role,
+        home-dir: string,
+        /// Guest path (`/assets`) when this module declares `assets` and they
+        /// are present on disk; `none` otherwise.
+        assets-dir: option<string>,
+    }
+
+    record sys-env {
+        cwd: string,
+        os: string,
+        arch: string,
+        machine-code: string,
+        connect-id: string,
+    }
+
+    env: func() -> sys-env;
+    host-fs-path: func(path: string) -> string;
+    unmap-host-path: func(path: string) -> string;
+}
+
+/// Host child-process execution (`host_exec` permission required; WASI 0.3 has
+/// no process-spawning standard).
+///
+/// `stdin` carries complete lines without trailing newlines; the host appends
+/// `\n` and closes the pipe when the stream ends. The command is run directly
+/// as argv — a caller that wants a shell invokes one explicitly. Output arrives
+/// as UTF-8 text chunks — framing them into lines and bounding the volume are
+/// the caller's policy. The caller owns the process's lifetime: dropping the
+/// event stream kills the process group.
+interface process {
+    variant spawn-error {
+        forbidden(string),
+        failed(string),
+    }
+
+    record spawn-request {
+        command: string,
+        args: list<string>,
+        env: map<string, string>,
+        cwd: option<string>,
+    }
+
+    variant process-event {
+        stdout(string),
+        stderr(string),
+        exit(s32),
+    }
+
+    spawn: async func(req: spawn-request, stdin: option<stream<string>>) -> result<stream<process-event>, spawn-error>;
+}
+
+/// Host-implemented in-memory message bus and isomorphic module execution context.
+interface bus {
+    use sys.{node-info};
+
+    /// Unforgeable host-stamped module identity (`CanonicalId` or `host/<name>`).
+    type module-id = string;
+
+    /// Read-only delivery metadata stamped by the host.
+    record delivery-meta {
+        channel: string,
+        caller: module-id,
+        peer: option<string>,
+        /// Unforgeable call chain from root initiator to immediate caller
+        /// (e.g. `["mod-a", "mod-b"]` when A calls B which calls C).
+        call-chain: list<module-id>,
+    }
+
+    /// Node routing target for `request` and `request-stream`.
+    variant request-node {
+        auto,
+        local,
+        central,
+        peer(string),
+    }
+
+    /// Options governing `request` and `request-stream`.
+    record request-options {
+        node: request-node,
+        allow-draining: bool,
+        target: option<module-id>,
+        timeout-ms: option<u64>,
+        /// Optional unforgeable parent delivery trace handle (from `delivery.trace-id()`).
+        trace-id: option<u64>,
+    }
+
+    /// Destination scope for `publish`.
+    variant publish-target {
+        broadcast,
+        local,
+        central,
+        peer(string),
+    }
+
+    /// Zenoh transport congestion-control policy.
+    enum congestion-control {
+        drop,
+        block,
+    }
+
+    /// Zenoh traffic priority class.
+    enum priority {
+        real-time,
+        interactive-high,
+        interactive-low,
+        data-high,
+        data,
+        data-low,
+        background,
+    }
+
+    /// Options governing `publish`.
+    record publish-options {
+        target: publish-target,
+        ordering-key: option<string>,
+        congestion: congestion-control,
+        priority: priority,
+        express: bool,
+        trace-id: option<u64>,
+    }
+
+    /// Scope for `gather` fan-out.
+    enum gather-scope {
+        all,
+        local,
+        central,
+    }
+
+    /// Options governing `gather`.
+    record gather-options {
+        scope: gather-scope,
+        timeout-ms: option<u64>,
+        trace-id: option<u64>,
+    }
+
+    /// One responder's isolated outcome in a `gather` fan-out.
+    record contribution {
+        source: module-id,
+        outcome: result<list<u8>, string>,
+    }
+
+    /// Owned inbound message handle pulled from `subscribe`.
+    /// Dropping without calling `reply` or `fail` fails a unary delivery with a protocol error,
+    /// or closes a streaming delivery cleanly.
+    resource delivery {
+        meta: func() -> delivery-meta;
+        payload: func() -> list<u8>;
+        /// Returns an opaque, unforgeable trace ID bound to this delivery's lifetime.
+        trace-id: func() -> u64;
+        reply-chunk: func(data: list<u8>) -> result<_, string>;
+        reply: func(data: list<u8>);
+        fail: func(reason: string);
+        wait-cancelled: async func();
+    }
+
+    /// RAII liveliness presence token. Dropping undeclares presence automatically.
+    resource liveliness-token;
+
+    /// Presence transition yielded by `subscribe-liveliness`.
+    record liveliness-event {
+        channel: string,
+        caller: module-id,
+        peer: option<string>,
+        alive: bool,
+    }
+
+    /// 1. Point-to-point unary request-reply (RPC).
+    request: async func(channel: string, payload: list<u8>, opts: request-options) -> result<list<u8>, string>;
+
+    /// 2. Point-to-point streaming query (multi-chunk reply stream).
+    request-stream: async func(channel: string, payload: list<u8>, opts: request-options) -> result<stream<result<list<u8>, string>>, string>;
+
+    /// 3. Scatter-gather across all matching subscribers within `opts.scope`.
+    gather: async func(channel: string, payload: list<u8>, opts: gather-options) -> result<list<contribution>, string>;
+
+    /// 4. Pub/Sub message emission with explicit routing scope and Zenoh QoS.
+    publish: async func(channel: string, payload: list<u8>, opts: publish-options) -> result<_, string>;
+
+    /// 5. Dynamic KeyExpr channel subscription (`*` single-segment, `**` multi-segment).
+    /// Dropping the returned `stream<delivery>` unsubscribes immediately.
+    subscribe: async func(channel: string) -> result<stream<delivery>, string>;
+
+    /// 6. Declare an ACL-confined liveliness token under an origin owned by this module.
+    declare-liveliness: async func(channel: string) -> result<liveliness-token, string>;
+
+    /// 7. Subscribe to liveliness transitions matching `pattern` (with optional initial `history`).
+    subscribe-liveliness: async func(pattern: string, history: bool) -> result<stream<liveliness-event>, string>;
+
+    /// Module-scoped execution context passed to `module-guest::start`.
+    resource module-context {
+        origin: func() -> string;
+        node-info: func() -> node-info;
+        has-extension: func(iface: string) -> bool;
+        extensions: func() -> list<string>;
+        subscribe: async func(channel: string) -> result<stream<delivery>, string>;
+        ready: func();
+        wait-teardown: async func();
+    }
+}
+
+/// Single isomorphic module entry point.
+interface module-guest {
+    use bus.{module-context};
+
+    start: async func(ctx: module-context) -> result<_, string>;
+}
+
+world ride-module {
+    import sys;
+    import process;
+    import bus;
+    export module-guest;
+}
