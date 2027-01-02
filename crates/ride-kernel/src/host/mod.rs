@@ -158,7 +158,7 @@ pub(crate) fn default_home_dir() -> PathBuf {
 }
 
 #[cfg(target_os = "android")]
-fn android_files_dir() -> Option<PathBuf> {
+pub fn android_package_name() -> Option<String> {
     let cmdline = std::fs::read("/proc/self/cmdline").ok()?;
     let end = cmdline
         .iter()
@@ -169,6 +169,12 @@ fn android_files_dir() -> Option<PathBuf> {
     if pkg.is_empty() || pkg.contains('/') {
         return None;
     }
+    Some(pkg.to_string())
+}
+
+#[cfg(target_os = "android")]
+fn android_files_dir() -> Option<PathBuf> {
+    let pkg = android_package_name()?;
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
     let uid: u32 = status
         .lines()
