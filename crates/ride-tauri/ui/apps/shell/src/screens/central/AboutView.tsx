@@ -351,7 +351,7 @@ export function AboutView({ bridge, updater, drillDirection, onBack }: AboutView
             </a>
           </GlassSection>
 
-          {updater ? <AppUpdateSection updater={updater} /> : null}
+          {updater ? <AppUpdateSection updater={updater} peer={report?.peer} /> : null}
 
           <GlassSection variant="card" data-testid="about-dependencies-section">
             <GlassSectionHeader title={t('aboutDepsTitle')} count={visibleModules.length} />

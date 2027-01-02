@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*'
+      - '!v*-pr.*'
   workflow_dispatch:
     inputs:
       tag:
@@ -37,30 +38,13 @@ jobs:
             echo "error: release tag must start with 'v' (got '$INPUT_TAG')" >&2
             exit 1
           fi
+          if [[ "$INPUT_TAG" == *-pr.* ]]; then
+            echo "error: PR preview tags ($INPUT_TAG) must be published via pr-release.yml" >&2
+            exit 1
+          fi
           echo "tag=$INPUT_TAG" >> "$GITHUB_OUTPUT"
           echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
           echo "git_sha=${GITHUB_SHA:0:8}" >> "$GITHUB_OUTPUT"
-
-      - name: Checkout repository
-        uses: actions/checkout@v6
-
-      - name: Setup pnpm and Node.js
-        uses: pnpm/action-setup@v4
-        with:
-          version: 9
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: crates/ride-tauri/ui/pnpm-lock.yaml
-
-      - name: Verify frontend UI
-        run: |
-          pnpm --dir crates/ride-tauri/ui install --frozen-lockfile
-          pnpm --dir crates/ride-tauri/ui -r typecheck
-          pnpm --dir crates/ride-tauri/ui --filter @ride/shell test
-          pnpm --dir crates/ride-tauri/ui --filter @ride/std-ui test
 
   cli:
     needs: prepare
@@ -98,6 +82,7 @@ jobs:
       - name: Build, verify, and archive ride CLI
         shell: bash
         env:
+          RIDE_BUILD_FLAVOR: prod
           RIDE_BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
           RIDE_GIT_SHA: ${{ needs.prepare.outputs.git_sha }}
           RIDE_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
@@ -171,8 +156,10 @@ jobs:
         shell: bash
         working-directory: crates/ride-tauri
         env:
+          RIDE_BUILD_FLAVOR: prod
           RIDE_BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
           RIDE_GIT_SHA: ${{ needs.prepare.outputs.git_sha }}
+          RIDE_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -192,11 +179,11 @@ jobs:
             export APPLE_SIGNING_IDENTITY="-"
           fi
           VER=$(node -p "require('./tauri.conf.json').version")
-          UPDATER_ARGS=()
+          UPDATER_ARGS=(--config tauri.prod.conf.json)
           if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
             UPDATER_ARGS+=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
           fi
-          node ./ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target aarch64-apple-darwin ${UPDATER_ARGS[@]+"${UPDATER_ARGS[@]}"}
+          node ./ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target aarch64-apple-darwin "${UPDATER_ARGS[@]}"
           macos_dir="../../target/aarch64-apple-darwin/release/bundle/macos"
           app_bundle="${macos_dir}/Ride.app"
           codesign --verify --deep --strict --verbose=2 "$app_bundle"
@@ -216,8 +203,10 @@ jobs:
         shell: bash
         working-directory: crates/ride-tauri
         env:
+          RIDE_BUILD_FLAVOR: prod
           RIDE_BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
           RIDE_GIT_SHA: ${{ needs.prepare.outputs.git_sha }}
+          RIDE_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
@@ -228,14 +217,14 @@ jobs:
             fi
           done
           VER=$(node -p "require('./tauri.conf.json').version")
-          UPDATER_ARGS=()
+          UPDATER_ARGS=(--config tauri.prod.conf.json)
           if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
             UPDATER_ARGS+=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
           fi
           if [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?$ ]]; then
-            node ./ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target x86_64-pc-windows-msvc ${UPDATER_ARGS[@]+"${UPDATER_ARGS[@]}"}
+            node ./ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target x86_64-pc-windows-msvc "${UPDATER_ARGS[@]}"
           else
-            node ./ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target x86_64-pc-windows-msvc --bundles nsis ${UPDATER_ARGS[@]+"${UPDATER_ARGS[@]}"}
+            node ./ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target x86_64-pc-windows-msvc --bundles nsis "${UPDATER_ARGS[@]}"
           fi
 
       - name: Collect desktop installers
@@ -311,8 +300,10 @@ jobs:
           ANDROID_COMPILE_SDK: "36"
           NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.3.13750724
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.3.13750724
+          RIDE_BUILD_FLAVOR: prod
           RIDE_BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
           RIDE_GIT_SHA: ${{ needs.prepare.outputs.git_sha }}
+          RIDE_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
         run: node ./ui/node_modules/@tauri-apps/cli/tauri.js android build --ci --apk --target aarch64
 
       - name: Sign and collect Android APK
@@ -383,26 +374,18 @@ jobs:
     needs: [prepare, cli, desktop, tauri-android]
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
       - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
 
-      - name: Prepare release notes and updater manifest
+      - name: Prepare release notes
         env:
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
           BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
           GIT_SHA: ${{ needs.prepare.outputs.git_sha }}
           REPO_OWNER: ${{ github.repository_owner }}
-          HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
         run: |
           set -euo pipefail
           VER="${RELEASE_TAG#v}"
@@ -436,20 +419,6 @@ jobs:
               echo "- **Android**: Signed with a CI test/debug keystore (\`apksigner\` v1/v2/v3) for direct sideload installation on devices without a release keystore; future release-key-signed updates require uninstalling the debug-signed build first."
             fi
           } > /tmp/release-notes.md
-
-          MANIFEST_ARGS=(
-            --dist dist
-            --tag "$RELEASE_TAG"
-            --repo-url "${{ github.server_url }}/${{ github.repository }}"
-            --pub-date "$BUILD_TIME"
-            --notes-file /tmp/release-notes.md
-            --out dist/latest.json
-          )
-          if [ "${HAS_SIGNING_KEY}" = "true" ]; then
-            MANIFEST_ARGS+=(--require-desktop-signatures)
-          fi
-          node scripts/generate-updater-manifest.mjs "${MANIFEST_ARGS[@]}"
-          cat dist/latest.json
 
       - name: Compute SHA-256 checksums
         run: |

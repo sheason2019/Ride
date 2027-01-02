@@ -71,7 +71,12 @@ impl HostState {
 
     pub fn shared() -> Self {
         static SHARED_HOST_STATE: OnceLock<HostState> = OnceLock::new();
-        SHARED_HOST_STATE.get_or_init(Self::default).clone()
+        SHARED_HOST_STATE
+            .get_or_init(|| {
+                ride_kernel::set_default_build_flavor(crate::shell_assets::app_build_flavor());
+                Self::default()
+            })
+            .clone()
     }
 }
 

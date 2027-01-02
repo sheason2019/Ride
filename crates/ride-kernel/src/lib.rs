@@ -36,9 +36,11 @@ pub use auth::{
     RouterAuth, derive_remote_token, forget_central, list_centrals, load_central_prefs,
     peer_connect_id, remember_central, remember_token, set_current_central, stored_token,
 };
-pub use build_info::{BUILD_INFO, BUILD_VERSION_LONG, BuildInfo, REPO_URL};
+pub use build_info::{
+    BUILD_FLAVOR, BUILD_INFO, BUILD_VERSION_LONG, BuildFlavor, BuildInfo, REPO_URL,
+};
 
-pub use host::{DEFAULT_PORT, RidePaths};
+pub use host::{DEFAULT_PORT, RidePaths, default_build_flavor, set_default_build_flavor};
 
 pub use module::{
     BatchInstallItem, BatchInstallReport, CandidateCatalog, CandidateCatalogSnapshot,

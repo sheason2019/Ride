@@ -1,11 +1,9 @@
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 #[cfg(any(desktop, target_os = "android"))]
 use std::time::Instant;
 
+use ride_kernel::BuildFlavor;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, State};
 use tokio::sync::Mutex;
@@ -14,21 +12,33 @@ use crate::error::Failure;
 
 use super::HostState;
 
+mod android;
 mod discovery;
 
-use discovery::{release_page_url, release_page_url_for_version, resolve_manifest_url};
+pub use android::{
+    PendingAndroidUpdate, apk_cache_file_path, cleanup_stale_apks, compute_file_sha256,
+};
+#[cfg(target_os = "android")]
+use android::{check_android_update, install_android_update};
+pub use discovery::{
+    AndroidAssetCandidate, DesktopAssetPair, GitHubRelease, GitHubReleaseAsset, ReleaseFilter,
+    SelectedRelease, SemverChannel, classify_semver_channel, find_android_asset,
+    find_desktop_assets, parse_sha256sums_for_file, pr_number_from_version,
+    select_candidate_release,
+};
+use discovery::{fetch_releases, release_page_url, release_page_url_for_release};
 
-pub const ANDROID_TARGET_KEY: &str = "android-aarch64";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 #[cfg(any(desktop, target_os = "android"))]
 const PROGRESS_THROTTLE_MS: u128 = 80;
-const CURRENT_APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const CURRENT_APP_VERSION: &str = ride_kernel::BUILD_INFO.version;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UpdateChannel {
     Stable,
     Beta,
+    Pr,
 }
 
 impl UpdateChannel {
@@ -36,26 +46,79 @@ impl UpdateChannel {
         match raw.trim().to_ascii_lowercase().as_str() {
             "stable" => Some(Self::Stable),
             "beta" => Some(Self::Beta),
+            "pr" => Some(Self::Pr),
             _ => None,
         }
     }
 
     pub fn default_for_version(version: &str) -> Self {
         match parse_semver(version) {
-            Ok(parsed) if !parsed.pre.is_empty() => Self::Beta,
-            _ => Self::Stable,
+            Ok(parsed) => match classify_semver_channel(&parsed) {
+                SemverChannel::Beta => Self::Beta,
+                SemverChannel::Pr(_) => Self::Pr,
+                SemverChannel::Stable | SemverChannel::Debug => Self::Stable,
+            },
+            Err(_) => Self::Stable,
         }
     }
 }
 
-pub fn resolve_update_channel(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolvedUpdateTarget {
+    pub flavor: BuildFlavor,
+    pub channel: UpdateChannel,
+    pub pr_number: Option<u64>,
+    pub filter: Option<ReleaseFilter>,
+}
+
+pub fn resolve_update_target(
+    flavor: BuildFlavor,
     explicit: Option<UpdateChannel>,
     stored: Option<&str>,
     current_version: &str,
-) -> UpdateChannel {
-    explicit
-        .or_else(|| stored.and_then(UpdateChannel::parse))
-        .unwrap_or_else(|| UpdateChannel::default_for_version(current_version))
+) -> ResolvedUpdateTarget {
+    match flavor {
+        BuildFlavor::Debug => ResolvedUpdateTarget {
+            flavor,
+            channel: UpdateChannel::Stable,
+            pr_number: None,
+            filter: None,
+        },
+        BuildFlavor::Dev => {
+            let pr_number = pr_number_from_version(current_version);
+            ResolvedUpdateTarget {
+                flavor,
+                channel: UpdateChannel::Pr,
+                pr_number,
+                filter: pr_number.map(ReleaseFilter::Pr),
+            }
+        }
+        BuildFlavor::Prod => {
+            let picked = explicit
+                .filter(|c| *c != UpdateChannel::Pr)
+                .or_else(|| {
+                    stored
+                        .and_then(UpdateChannel::parse)
+                        .filter(|c| *c != UpdateChannel::Pr)
+                })
+                .unwrap_or_else(
+                    || match UpdateChannel::default_for_version(current_version) {
+                        UpdateChannel::Beta => UpdateChannel::Beta,
+                        _ => UpdateChannel::Stable,
+                    },
+                );
+            let filter = match picked {
+                UpdateChannel::Stable => ReleaseFilter::Stable,
+                UpdateChannel::Beta | UpdateChannel::Pr => ReleaseFilter::Beta,
+            };
+            ResolvedUpdateTarget {
+                flavor,
+                channel: picked,
+                pr_number: None,
+                filter: Some(filter),
+            }
+        }
+    }
 }
 
 pub fn parse_semver(raw: &str) -> Result<semver::Version, Failure> {
@@ -63,10 +126,6 @@ pub fn parse_semver(raw: &str) -> Result<semver::Version, Failure> {
     let normalized = trimmed.strip_prefix('v').unwrap_or(trimmed);
     semver::Version::parse(normalized)
         .map_err(|err| Failure::invalid(format!("invalid semver `{raw}`: {err}")))
-}
-
-pub fn is_newer_version(current: &str, candidate: &str) -> Result<bool, Failure> {
-    Ok(parse_semver(candidate)? > parse_semver(current)?)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -80,7 +139,10 @@ pub enum AppUpdateStatus {
 #[derive(Debug, Clone, Serialize)]
 pub struct AppUpdateCheckResult {
     pub status: AppUpdateStatus,
+    pub flavor: BuildFlavor,
     pub channel: UpdateChannel,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pr_number: Option<u64>,
     pub current_version: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
@@ -118,32 +180,6 @@ pub enum AppUpdateInstallResult {
     UpToDate,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct UpdateManifestPlatform {
-    pub url: String,
-    #[serde(default)]
-    pub sha256: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct UpdateManifest {
-    pub version: String,
-    #[serde(default)]
-    pub notes: Option<String>,
-    #[serde(default)]
-    pub pub_date: Option<String>,
-    #[serde(default)]
-    pub platforms: HashMap<String, UpdateManifestPlatform>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingAndroidUpdate {
-    pub channel: UpdateChannel,
-    pub version: String,
-    pub url: String,
-    pub sha256: String,
-}
-
 pub fn validate_sha256_hex(raw: &str) -> Result<String, Failure> {
     let trimmed = raw.trim().to_ascii_lowercase();
     if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -151,7 +187,7 @@ pub fn validate_sha256_hex(raw: &str) -> Result<String, Failure> {
     } else {
         Err(Failure {
             code: "update_invalid_manifest".into(),
-            message: "update manifest is missing a valid SHA-256 digest".into(),
+            message: "release metadata is missing a valid SHA-256 digest".into(),
             detail: None,
         })
     }
@@ -173,130 +209,18 @@ pub fn validate_https_download_url(raw: &str) -> Result<url::Url, Failure> {
     Ok(parsed)
 }
 
-pub fn parse_update_manifest(raw: &str) -> Result<UpdateManifest, Failure> {
-    serde_json::from_str(raw).map_err(|err| Failure {
-        code: "update_invalid_manifest".into(),
-        message: format!("failed to parse update manifest: {err}"),
-        detail: None,
-    })
-}
-
-pub fn evaluate_android_manifest(
-    manifest: &UpdateManifest,
-    channel: UpdateChannel,
-    current_version: &str,
-) -> Result<(AppUpdateCheckResult, Option<PendingAndroidUpdate>), Failure> {
-    let normalized_version = parse_semver(&manifest.version)?.to_string();
-    if !is_newer_version(current_version, &normalized_version)? {
-        return Ok((up_to_date_result(channel, current_version), None));
-    }
-
-    let release_page_url = release_page_url_for_version(Some(&normalized_version));
-    let Some(platform) = manifest.platforms.get(ANDROID_TARGET_KEY) else {
-        return Ok((
-            AppUpdateCheckResult {
-                status: AppUpdateStatus::UnsupportedPlatform,
-                channel,
-                current_version: current_version.to_string(),
-                version: Some(normalized_version),
-                notes: clean_notes(manifest.notes.as_deref()),
-                pub_date: manifest.pub_date.clone(),
-                download_url: None,
-                release_page_url,
-                can_install_in_app: false,
-            },
-            None,
-        ));
-    };
-
-    let url = validate_https_download_url(&platform.url)?;
-    let sha256 = validate_sha256_hex(platform.sha256.as_deref().unwrap_or_default())?;
-    let pending = PendingAndroidUpdate {
-        channel,
-        version: normalized_version.clone(),
-        url: url.to_string(),
-        sha256,
-    };
-    let result = AppUpdateCheckResult {
-        status: AppUpdateStatus::UpdateAvailable,
-        channel,
-        current_version: current_version.to_string(),
-        version: Some(normalized_version),
-        notes: clean_notes(manifest.notes.as_deref()),
-        pub_date: manifest.pub_date.clone(),
-        download_url: Some(pending.url.clone()),
-        release_page_url,
-        can_install_in_app: true,
-    };
-    Ok((result, Some(pending)))
-}
-
-pub fn apk_cache_file_path(cache_root: &Path, version: &str) -> PathBuf {
-    let safe_ver: String = version
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    cache_root
-        .join("updates")
-        .join(format!("ride-{safe_ver}.apk"))
-}
-
-pub fn compute_file_sha256(path: &Path) -> std::io::Result<String> {
-    use std::io::Read as _;
-    let mut file = std::fs::File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(hex_encode(&hasher.finalize()))
-}
-
-pub fn cleanup_stale_apks(updates_dir: &Path, keep_filename: Option<&str>) {
-    let Ok(entries) = std::fs::read_dir(updates_dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        if keep_filename.is_some_and(|keep| keep == name_str.as_ref()) {
-            continue;
-        }
-        if name_str.ends_with(".apk") || name_str.ends_with(".apk.part") {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
-}
-
 fn clean_notes(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
 }
 
-fn up_to_date_result(channel: UpdateChannel, current_version: &str) -> AppUpdateCheckResult {
+fn up_to_date_result(target: ResolvedUpdateTarget, current_version: &str) -> AppUpdateCheckResult {
     AppUpdateCheckResult {
         status: AppUpdateStatus::UpToDate,
-        channel,
+        flavor: target.flavor,
+        channel: target.channel,
+        pr_number: target.pr_number,
         current_version: current_version.to_string(),
         version: None,
         notes: None,
@@ -304,6 +228,44 @@ fn up_to_date_result(channel: UpdateChannel, current_version: &str) -> AppUpdate
         download_url: None,
         release_page_url: release_page_url(),
         can_install_in_app: false,
+    }
+}
+
+fn unsupported_result(
+    target: ResolvedUpdateTarget,
+    current_version: &str,
+    selected: Option<&SelectedRelease>,
+) -> AppUpdateCheckResult {
+    match selected {
+        Some(sel) => {
+            let ver = sel.version.to_string();
+            AppUpdateCheckResult {
+                status: AppUpdateStatus::UnsupportedPlatform,
+                flavor: target.flavor,
+                channel: target.channel,
+                pr_number: target.pr_number,
+                current_version: current_version.to_string(),
+                version: Some(ver.clone()),
+                notes: clean_notes(sel.release.body.as_deref()),
+                pub_date: sel.release.published_at.clone(),
+                download_url: None,
+                release_page_url: release_page_url_for_release(&sel.release, &ver),
+                can_install_in_app: false,
+            }
+        }
+        None => AppUpdateCheckResult {
+            status: AppUpdateStatus::UnsupportedPlatform,
+            flavor: target.flavor,
+            channel: target.channel,
+            pr_number: target.pr_number,
+            current_version: current_version.to_string(),
+            version: None,
+            notes: None,
+            pub_date: None,
+            download_url: None,
+            release_page_url: release_page_url(),
+            can_install_in_app: false,
+        },
     }
 }
 
@@ -356,12 +318,13 @@ pub struct UpdaterRuntimeState {
     pending: Mutex<Option<PendingAndroidUpdate>>,
 }
 
-fn active_channel(state: &HostState, explicit: Option<UpdateChannel>) -> UpdateChannel {
+fn active_target(state: &HostState, explicit: Option<UpdateChannel>) -> ResolvedUpdateTarget {
+    let flavor = ride_kernel::default_build_flavor();
     let stored = state
         .shared_state()
         .get("update_channel")
         .and_then(|v| v.as_str().map(str::to_string));
-    resolve_update_channel(explicit, stored.as_deref(), CURRENT_APP_VERSION)
+    resolve_update_target(flavor, explicit, stored.as_deref(), CURRENT_APP_VERSION)
 }
 
 #[cfg(desktop)]
@@ -369,40 +332,6 @@ async fn flush_peer_async(state: &HostState) {
     if let Some(peer) = state.optional_peer() {
         let _ = tokio::time::timeout(Duration::from_millis(800), peer.flush()).await;
     }
-}
-
-#[cfg(desktop)]
-async fn build_desktop_updater(
-    app: &AppHandle,
-    state: &HostState,
-    channel: UpdateChannel,
-) -> Result<Option<tauri_plugin_updater::Updater>, Failure> {
-    use tauri_plugin_updater::UpdaterExt;
-
-    let endpoint_url = match channel {
-        UpdateChannel::Stable => Some(discovery::stable_manifest_url(discovery::repo_base_url())),
-        UpdateChannel::Beta => {
-            let client = build_http_client(Some(REQUEST_TIMEOUT))?;
-            resolve_manifest_url(&client, channel).await?
-        }
-    };
-    let Some(endpoint_url) = endpoint_url else {
-        return Ok(None);
-    };
-
-    let endpoint = url::Url::parse(&endpoint_url)
-        .map_err(|err| Failure::internal(format!("invalid updater endpoint URL: {err}")))?;
-    let host_state = state.clone();
-    app.updater_builder()
-        .endpoints(vec![endpoint])
-        .map_err(map_desktop_updater_error)?
-        .timeout(REQUEST_TIMEOUT)
-        .on_before_exit(move || {
-            host_state.shutdown_peer();
-        })
-        .build()
-        .map(Some)
-        .map_err(map_desktop_updater_error)
 }
 
 #[cfg(desktop)]
@@ -424,7 +353,11 @@ fn map_desktop_updater_error(err: tauri_plugin_updater::Error) -> Failure {
             message: err.to_string(),
             detail: None,
         },
-        Error::SignatureUtf8(_) | Error::Base64(_) | Error::Minisign(_) => Failure {
+        Error::SignatureUtf8(_)
+        | Error::Base64(_)
+        | Error::Minisign(_)
+        | Error::MissingSignedVersion
+        | Error::SignedVersionMismatch { .. } => Failure {
             code: "update_signature_invalid".into(),
             message: err.to_string(),
             detail: None,
@@ -443,98 +376,173 @@ fn map_desktop_updater_error(err: tauri_plugin_updater::Error) -> Failure {
 }
 
 #[cfg(desktop)]
-fn check_result_from_desktop_update(
-    channel: UpdateChannel,
-    update: &tauri_plugin_updater::Update,
-) -> AppUpdateCheckResult {
-    let pub_date = update
-        .raw_json
-        .get("pub_date")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_string);
-    AppUpdateCheckResult {
-        status: AppUpdateStatus::UpdateAvailable,
-        channel,
-        current_version: update.current_version.clone(),
-        version: Some(update.version.clone()),
-        notes: clean_notes(update.body.as_deref()),
-        pub_date,
-        download_url: Some(update.download_url.to_string()),
-        release_page_url: release_page_url_for_version(Some(&update.version)),
-        can_install_in_app: true,
+async fn fetch_text_asset(client: &reqwest::Client, url: &str) -> Result<String, Failure> {
+    let resp = client.get(url).send().await.map_err(|err| Failure {
+        code: "update_network".into(),
+        message: format!("failed to download release metadata asset: {err}"),
+        detail: Some(url.to_string()),
+    })?;
+    if !resp.status().is_success() {
+        return Err(Failure {
+            code: "update_network".into(),
+            message: format!("release asset returned HTTP {}", resp.status().as_u16()),
+            detail: Some(url.to_string()),
+        });
     }
+    resp.text().await.map_err(|err| Failure {
+        code: "update_network".into(),
+        message: format!("failed to read release asset: {err}"),
+        detail: Some(url.to_string()),
+    })
+}
+
+#[cfg(desktop)]
+async fn resolve_desktop_update(
+    app: &AppHandle,
+    state: &HostState,
+    target: ResolvedUpdateTarget,
+) -> Result<(AppUpdateCheckResult, Option<tauri_plugin_updater::Update>), Failure> {
+    use tauri_plugin_updater::UpdaterExt;
+
+    let Some(filter) = target.filter else {
+        let res = if target.flavor == BuildFlavor::Debug {
+            unsupported_result(target, CURRENT_APP_VERSION, None)
+        } else {
+            up_to_date_result(target, CURRENT_APP_VERSION)
+        };
+        return Ok((res, None));
+    };
+
+    let client = build_http_client(Some(REQUEST_TIMEOUT))?;
+    let (api_url, releases) = fetch_releases(&client).await?;
+    let Some(selected) = select_candidate_release(&releases, CURRENT_APP_VERSION, filter)? else {
+        return Ok((up_to_date_result(target, CURRENT_APP_VERSION), None));
+    };
+
+    let Some(platform_key) = discovery::current_desktop_target_key() else {
+        return Ok((
+            unsupported_result(target, CURRENT_APP_VERSION, Some(&selected)),
+            None,
+        ));
+    };
+    let Some(pair) = find_desktop_assets(&selected.release.assets, platform_key)? else {
+        return Ok((
+            unsupported_result(target, CURRENT_APP_VERSION, Some(&selected)),
+            None,
+        ));
+    };
+
+    let sig_text = fetch_text_asset(&client, &pair.sig_url).await?;
+    let signature = sig_text.trim();
+    if signature.is_empty() {
+        return Err(Failure {
+            code: "update_signature_invalid".into(),
+            message: "release signature asset is empty".into(),
+            detail: Some(pair.sig_url),
+        });
+    }
+
+    let endpoint = url::Url::parse(&api_url)
+        .map_err(|err| Failure::internal(format!("invalid GitHub Releases API URL: {err}")))?;
+    let host_state = state.clone();
+    let updater = app
+        .updater_builder()
+        .endpoints(vec![endpoint])
+        .map_err(map_desktop_updater_error)?
+        .timeout(REQUEST_TIMEOUT)
+        .on_before_exit(move || {
+            host_state.shutdown_peer();
+        })
+        .build()
+        .map_err(map_desktop_updater_error)?;
+
+    let ver_str = selected.version.to_string();
+    let mut dynamic = serde_json::Map::new();
+    dynamic.insert("version".into(), serde_json::Value::String(ver_str.clone()));
+    dynamic.insert(
+        "url".into(),
+        serde_json::Value::String(pair.asset_url.clone()),
+    );
+    dynamic.insert(
+        "signature".into(),
+        serde_json::Value::String(signature.to_string()),
+    );
+    if let Some(notes) = clean_notes(selected.release.body.as_deref()) {
+        dynamic.insert("notes".into(), serde_json::Value::String(notes));
+    }
+    if let Some(pub_date) = selected.release.published_at.as_deref() {
+        dynamic.insert(
+            "pub_date".into(),
+            serde_json::Value::String(pub_date.to_string()),
+        );
+    }
+
+    let update = updater
+        .restore_update(serde_json::Value::Object(dynamic))
+        .map_err(map_desktop_updater_error)?;
+    let Some(update) = update else {
+        return Ok((up_to_date_result(target, CURRENT_APP_VERSION), None));
+    };
+
+    let result = AppUpdateCheckResult {
+        status: AppUpdateStatus::UpdateAvailable,
+        flavor: target.flavor,
+        channel: target.channel,
+        pr_number: target.pr_number,
+        current_version: update.current_version.clone(),
+        version: Some(ver_str.clone()),
+        notes: clean_notes(selected.release.body.as_deref()),
+        pub_date: selected.release.published_at.clone(),
+        download_url: Some(pair.asset_url),
+        release_page_url: release_page_url_for_release(&selected.release, &ver_str),
+        can_install_in_app: true,
+    };
+    Ok((result, Some(update)))
 }
 
 #[cfg(desktop)]
 async fn check_desktop_update(
     app: &AppHandle,
     state: &HostState,
-    channel: UpdateChannel,
+    target: ResolvedUpdateTarget,
 ) -> Result<AppUpdateCheckResult, Failure> {
-    let Some(updater) = build_desktop_updater(app, state, channel).await? else {
-        *state.updater().pending.lock().await = None;
-        return Ok(up_to_date_result(channel, CURRENT_APP_VERSION));
-    };
-    match updater.check().await {
-        Ok(Some(update)) => {
-            let result = check_result_from_desktop_update(channel, &update);
-            *state.updater().pending.lock().await = Some(PendingDesktopUpdate { channel, update });
-            Ok(result)
-        }
-        Ok(None) | Err(tauri_plugin_updater::Error::ReleaseNotFound) => {
-            *state.updater().pending.lock().await = None;
-            Ok(up_to_date_result(channel, CURRENT_APP_VERSION))
-        }
-        Err(
-            tauri_plugin_updater::Error::TargetNotFound(_)
-            | tauri_plugin_updater::Error::TargetsNotFound(_),
-        ) => {
-            *state.updater().pending.lock().await = None;
-            Ok(AppUpdateCheckResult {
-                status: AppUpdateStatus::UnsupportedPlatform,
-                channel,
-                current_version: CURRENT_APP_VERSION.to_string(),
-                version: None,
-                notes: None,
-                pub_date: None,
-                download_url: None,
-                release_page_url: release_page_url(),
-                can_install_in_app: false,
-            })
-        }
-        Err(err) => Err(map_desktop_updater_error(err)),
-    }
+    let (result, update) = resolve_desktop_update(app, state, target).await?;
+    *state.updater().pending.lock().await = update.map(|u| PendingDesktopUpdate {
+        channel: target.channel,
+        update: u,
+    });
+    Ok(result)
 }
 
 #[cfg(desktop)]
 async fn install_desktop_update(
     app: &AppHandle,
     state: &HostState,
-    channel: UpdateChannel,
+    target: ResolvedUpdateTarget,
     on_event: Channel<AppUpdateProgressEvent>,
 ) -> Result<AppUpdateInstallResult, Failure> {
+    if target.flavor == BuildFlavor::Debug {
+        return Err(Failure {
+            code: "update_unsupported_platform".into(),
+            message: "in-app updates are disabled in local debug builds".into(),
+            detail: None,
+        });
+    }
+
     let cached = {
         let mut slot = state.updater().pending.lock().await;
         match slot.take() {
-            Some(pending) if pending.channel == channel => Some(pending.update),
+            Some(pending) if pending.channel == target.channel => Some(pending.update),
             _ => None,
         }
     };
 
     let update = match cached {
         Some(update) => update,
-        None => {
-            let Some(updater) = build_desktop_updater(app, state, channel).await? else {
-                return Ok(AppUpdateInstallResult::UpToDate);
-            };
-            match updater.check().await {
-                Ok(Some(update)) => update,
-                Ok(None) | Err(tauri_plugin_updater::Error::ReleaseNotFound) => {
-                    return Ok(AppUpdateInstallResult::UpToDate);
-                }
-                Err(err) => return Err(map_desktop_updater_error(err)),
-            }
-        }
+        None => match resolve_desktop_update(app, state, target).await?.1 {
+            Some(update) => update,
+            None => return Ok(AppUpdateInstallResult::UpToDate),
+        },
     };
 
     let mut emitter = ProgressEmitter::new(&on_event);
@@ -634,204 +642,25 @@ fn build_http_client(timeout: Option<Duration>) -> Result<reqwest::Client, Failu
     }
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
-async fn fetch_mobile_manifest(channel: UpdateChannel) -> Result<Option<UpdateManifest>, Failure> {
-    let client = build_http_client(Some(REQUEST_TIMEOUT))?;
-    let Some(endpoint) = resolve_manifest_url(&client, channel).await? else {
-        return Ok(None);
-    };
-    let resp = client.get(&endpoint).send().await.map_err(|err| Failure {
-        code: "update_network".into(),
-        message: err.to_string(),
-        detail: Some(endpoint.clone()),
-    })?;
-    if resp.status() == reqwest::StatusCode::NOT_FOUND
-        || resp.status() == reqwest::StatusCode::NO_CONTENT
-    {
-        return Ok(None);
-    }
-    if !resp.status().is_success() {
-        return Err(Failure {
-            code: "update_network".into(),
-            message: format!("update endpoint returned HTTP {}", resp.status().as_u16()),
-            detail: Some(endpoint),
-        });
-    }
-    let text = resp.text().await.map_err(|err| Failure {
-        code: "update_network".into(),
-        message: format!("failed to read update manifest: {err}"),
-        detail: None,
-    })?;
-    parse_update_manifest(&text).map(Some)
-}
-
-#[cfg(target_os = "android")]
-async fn check_android_update(
-    state: &HostState,
-    channel: UpdateChannel,
-) -> Result<AppUpdateCheckResult, Failure> {
-    let Some(manifest) = fetch_mobile_manifest(channel).await? else {
-        *state.updater().pending.lock().await = None;
-        return Ok(up_to_date_result(channel, CURRENT_APP_VERSION));
-    };
-    let (result, pending) = evaluate_android_manifest(&manifest, channel, CURRENT_APP_VERSION)?;
-    *state.updater().pending.lock().await = pending;
-    Ok(result)
-}
-
-#[cfg(target_os = "android")]
-async fn install_android_update(
-    app: &AppHandle,
-    state: &HostState,
-    channel: UpdateChannel,
-    on_event: Channel<AppUpdateProgressEvent>,
-) -> Result<AppUpdateInstallResult, Failure> {
-    use futures::StreamExt;
-    use tauri::Manager;
-    use tokio::io::AsyncWriteExt;
-
-    let cached = {
-        let slot = state.updater().pending.lock().await;
-        slot.clone().filter(|p| p.channel == channel)
-    };
-    let pending = match cached {
-        Some(pending) => pending,
-        None => {
-            check_android_update(state, channel).await?;
-            match state.updater().pending.lock().await.clone() {
-                Some(pending) if pending.channel == channel => pending,
-                _ => return Ok(AppUpdateInstallResult::UpToDate),
-            }
-        }
-    };
-
-    let cache_root = app.path().app_cache_dir().map_err(|err| {
-        Failure::internal(format!(
-            "failed to resolve Android app cache directory: {err}"
-        ))
-    })?;
-    let target_path = apk_cache_file_path(&cache_root, &pending.version);
-    let updates_dir = target_path
-        .parent()
-        .ok_or_else(|| Failure::internal("invalid APK cache path"))?;
-    tokio::fs::create_dir_all(updates_dir)
-        .await
-        .map_err(|err| {
-            Failure::internal(format!("failed to prepare APK cache directory: {err}"))
-        })?;
-
-    let target_name = target_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(str::to_string);
-    cleanup_stale_apks(updates_dir, target_name.as_deref());
-
-    if target_path.exists()
-        && let Ok(existing_hash) = compute_file_sha256(&target_path)
-        && existing_hash.eq_ignore_ascii_case(&pending.sha256)
-    {
-        let apk_path = target_path.to_string_lossy().to_string();
-        let _ = on_event.send(AppUpdateProgressEvent::ApkReady {
-            apk_path: apk_path.clone(),
-        });
-        return Ok(AppUpdateInstallResult::ApkReady { apk_path });
-    }
-
-    let part_path = target_path.with_extension("apk.part");
-    let client = build_http_client(None)?;
-    let resp = client
-        .get(&pending.url)
-        .send()
-        .await
-        .map_err(|err| Failure {
-            code: "update_network".into(),
-            message: format!("failed to download Android APK: {err}"),
-            detail: None,
-        })?;
-    if !resp.status().is_success() {
-        return Err(Failure {
-            code: "update_network".into(),
-            message: format!("APK download returned HTTP {}", resp.status().as_u16()),
-            detail: None,
-        });
-    }
-
-    let total = resp.content_length();
-    let mut file = tokio::fs::File::create(&part_path)
-        .await
-        .map_err(|err| Failure::internal(format!("failed to create APK temp file: {err}")))?;
-    let mut hasher = Sha256::new();
-    let mut emitter = ProgressEmitter::new(&on_event);
-    let mut stream = resp.bytes_stream();
-
-    while let Some(chunk) = stream.next().await {
-        let bytes = match chunk {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                let _ = tokio::fs::remove_file(&part_path).await;
-                return Err(Failure {
-                    code: "update_network".into(),
-                    message: format!("APK download interrupted: {err}"),
-                    detail: None,
-                });
-            }
-        };
-        hasher.update(&bytes);
-        if let Err(err) = file.write_all(&bytes).await {
-            let _ = tokio::fs::remove_file(&part_path).await;
-            return Err(Failure::internal(format!(
-                "failed to write APK chunk: {err}"
-            )));
-        }
-        emitter.on_chunk(bytes.len(), total);
-    }
-    file.flush()
-        .await
-        .map_err(|err| Failure::internal(format!("failed to flush downloaded APK: {err}")))?;
-    drop(file);
-
-    let _ = on_event.send(AppUpdateProgressEvent::Verifying);
-    let actual_sha256 = hex_encode(&hasher.finalize());
-    if !actual_sha256.eq_ignore_ascii_case(&pending.sha256) {
-        let _ = tokio::fs::remove_file(&part_path).await;
-        return Err(Failure {
-            code: "update_checksum_mismatch".into(),
-            message: "downloaded APK SHA-256 verification failed".into(),
-            detail: Some(format!("expected {}, got {actual_sha256}", pending.sha256)),
-        });
-    }
-
-    tokio::fs::rename(&part_path, &target_path)
-        .await
-        .map_err(|err| Failure::internal(format!("failed to finalize APK file: {err}")))?;
-
-    let apk_path = target_path.to_string_lossy().to_string();
-    let _ = on_event.send(AppUpdateProgressEvent::ApkReady {
-        apk_path: apk_path.clone(),
-    });
-    Ok(AppUpdateInstallResult::ApkReady { apk_path })
-}
-
 #[cfg(target_os = "ios")]
-async fn check_ios_update(channel: UpdateChannel) -> Result<AppUpdateCheckResult, Failure> {
-    let Some(manifest) = fetch_mobile_manifest(channel).await? else {
-        return Ok(up_to_date_result(channel, CURRENT_APP_VERSION));
+async fn check_ios_update(target: ResolvedUpdateTarget) -> Result<AppUpdateCheckResult, Failure> {
+    let Some(filter) = target.filter else {
+        return Ok(if target.flavor == BuildFlavor::Debug {
+            unsupported_result(target, CURRENT_APP_VERSION, None)
+        } else {
+            up_to_date_result(target, CURRENT_APP_VERSION)
+        });
     };
-    let normalized_version = parse_semver(&manifest.version)?.to_string();
-    if !is_newer_version(CURRENT_APP_VERSION, &normalized_version)? {
-        return Ok(up_to_date_result(channel, CURRENT_APP_VERSION));
-    }
-    Ok(AppUpdateCheckResult {
-        status: AppUpdateStatus::UnsupportedPlatform,
-        channel,
-        current_version: CURRENT_APP_VERSION.to_string(),
-        version: Some(normalized_version.clone()),
-        notes: clean_notes(manifest.notes.as_deref()),
-        pub_date: manifest.pub_date,
-        download_url: None,
-        release_page_url: release_page_url_for_version(Some(&normalized_version)),
-        can_install_in_app: false,
-    })
+    let client = build_http_client(Some(REQUEST_TIMEOUT))?;
+    let (_, releases) = fetch_releases(&client).await?;
+    let Some(selected) = select_candidate_release(&releases, CURRENT_APP_VERSION, filter)? else {
+        return Ok(up_to_date_result(target, CURRENT_APP_VERSION));
+    };
+    Ok(unsupported_result(
+        target,
+        CURRENT_APP_VERSION,
+        Some(&selected),
+    ))
 }
 
 #[tauri::command]
@@ -840,20 +669,20 @@ pub async fn app_update_check(
     state: State<'_, HostState>,
     channel: Option<UpdateChannel>,
 ) -> Result<AppUpdateCheckResult, Failure> {
-    let resolved = active_channel(&state, channel);
+    let target = active_target(&state, channel);
     #[cfg(desktop)]
     {
-        check_desktop_update(&app, &state, resolved).await
+        check_desktop_update(&app, &state, target).await
     }
     #[cfg(target_os = "android")]
     {
         let _ = app;
-        check_android_update(&state, resolved).await
+        check_android_update(&state, target).await
     }
     #[cfg(target_os = "ios")]
     {
         let _ = (app, state);
-        check_ios_update(resolved).await
+        check_ios_update(target).await
     }
 }
 
@@ -871,18 +700,18 @@ pub async fn app_update_install(
             detail: None,
         });
     };
-    let resolved = active_channel(&state, channel);
+    let target = active_target(&state, channel);
     #[cfg(desktop)]
     {
-        install_desktop_update(&app, &state, resolved, on_event).await
+        install_desktop_update(&app, &state, target, on_event).await
     }
     #[cfg(target_os = "android")]
     {
-        install_android_update(&app, &state, resolved, on_event).await
+        install_android_update(&app, &state, target, on_event).await
     }
     #[cfg(target_os = "ios")]
     {
-        let _ = (app, state, resolved, on_event);
+        let _ = (app, state, target, on_event);
         Err(Failure {
             code: "update_unsupported_platform".into(),
             message: "in-app updates are not supported on iOS".into(),
@@ -896,119 +725,71 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resolves_default_channel_from_current_semver() {
-        assert_eq!(
-            UpdateChannel::default_for_version("0.1.2-rc.2"),
-            UpdateChannel::Beta
-        );
-        assert_eq!(
-            UpdateChannel::default_for_version("0.1.2-dev.1"),
-            UpdateChannel::Beta
-        );
-        assert_eq!(
-            UpdateChannel::default_for_version("0.1.2"),
-            UpdateChannel::Stable
-        );
+    fn resolves_update_target_across_prod_dev_and_debug_flavors() {
+        let prod_rc = resolve_update_target(BuildFlavor::Prod, None, None, "0.1.2-rc.3");
+        assert_eq!(prod_rc.channel, UpdateChannel::Beta);
+        assert_eq!(prod_rc.filter, Some(ReleaseFilter::Beta));
+        assert_eq!(prod_rc.pr_number, None);
 
-        assert_eq!(
-            resolve_update_channel(None, None, "0.1.2-rc.2"),
-            UpdateChannel::Beta
+        let prod_override = resolve_update_target(
+            BuildFlavor::Prod,
+            Some(UpdateChannel::Stable),
+            Some("beta"),
+            "0.1.2-rc.3",
         );
-        assert_eq!(
-            resolve_update_channel(None, Some("stable"), "0.1.2-rc.2"),
-            UpdateChannel::Stable
+        assert_eq!(prod_override.channel, UpdateChannel::Stable);
+        assert_eq!(prod_override.filter, Some(ReleaseFilter::Stable));
+
+        // Prod never accepts a `Pr` channel override.
+        let prod_ignores_pr =
+            resolve_update_target(BuildFlavor::Prod, Some(UpdateChannel::Pr), None, "0.1.2");
+        assert_eq!(prod_ignores_pr.channel, UpdateChannel::Stable);
+        assert_eq!(prod_ignores_pr.filter, Some(ReleaseFilter::Stable));
+
+        // Dev flavor is strictly locked to its own PR channel even if explicit/stored is Stable.
+        let dev_pr = resolve_update_target(
+            BuildFlavor::Dev,
+            Some(UpdateChannel::Stable),
+            Some("beta"),
+            "0.1.2-pr.23.42",
         );
-        assert_eq!(
-            resolve_update_channel(Some(UpdateChannel::Beta), Some("stable"), "0.1.2"),
-            UpdateChannel::Beta
+        assert_eq!(dev_pr.channel, UpdateChannel::Pr);
+        assert_eq!(dev_pr.pr_number, Some(23));
+        assert_eq!(dev_pr.filter, Some(ReleaseFilter::Pr(23)));
+
+        // Dev flavor with a non-PR version fails closed to no filter.
+        let dev_non_pr = resolve_update_target(BuildFlavor::Dev, None, None, "0.1.2-rc.3");
+        assert_eq!(dev_non_pr.channel, UpdateChannel::Pr);
+        assert_eq!(dev_non_pr.pr_number, None);
+        assert_eq!(dev_non_pr.filter, None);
+
+        // Debug flavor always disables online update checks.
+        let debug = resolve_update_target(
+            BuildFlavor::Debug,
+            Some(UpdateChannel::Beta),
+            None,
+            "0.1.2-rc.3",
         );
+        assert_eq!(debug.flavor, BuildFlavor::Debug);
+        assert_eq!(debug.filter, None);
     }
 
     #[test]
-    fn compares_prerelease_and_stable_versions_monotonically() {
-        assert!(is_newer_version("0.1.2-rc.2", "0.1.2-rc.3").unwrap());
-        assert!(is_newer_version("0.1.2-rc.2", "0.1.2").unwrap());
-        assert!(is_newer_version("0.1.2", "0.1.3-rc.1").unwrap());
-        assert!(!is_newer_version("0.1.2-rc.2", "0.1.2-rc.2").unwrap());
-        assert!(!is_newer_version("0.1.2-rc.2", "0.1.1").unwrap());
-        assert!(!is_newer_version("0.1.2", "0.1.2-rc.9").unwrap());
-        assert!(parse_semver("vv0.1.2").is_err());
-    }
-
-    #[test]
-    fn evaluates_android_manifest_for_newer_and_older_versions() {
-        let valid_hash = "a".repeat(64);
-        let raw = format!(
-            r#"{{
-              "version": "0.1.2-rc.3",
-              "notes": "Bug fixes and improvements",
-              "pub_date": "2026-12-29T14:00:00Z",
-              "platforms": {{
-                "darwin-aarch64": {{ "url": "https://example.com/ride.app.tar.gz", "signature": "sig" }},
-                "android-aarch64": {{
-                  "url": "https://github.com/sheason2019/Ride/releases/download/v0.1.2-rc.3/Ride-v0.1.2-rc.3-android-arm64.apk",
-                  "signature": "",
-                  "sha256": "{valid_hash}"
-                }}
-              }}
-            }}"#
-        );
-        let manifest = parse_update_manifest(&raw).unwrap();
-
-        let (res, pending) =
-            evaluate_android_manifest(&manifest, UpdateChannel::Beta, "0.1.2-rc.2").unwrap();
-        assert_eq!(res.status, AppUpdateStatus::UpdateAvailable);
-        assert!(res.can_install_in_app);
-        assert_eq!(res.version.as_deref(), Some("0.1.2-rc.3"));
+    fn rejects_non_https_download_urls_and_invalid_sha256() {
         assert_eq!(
-            res.release_page_url,
-            format!("{}/releases/tag/v0.1.2-rc.3", discovery::repo_base_url())
+            validate_https_download_url("http://example.com/ride.apk")
+                .unwrap_err()
+                .code,
+            "update_invalid_manifest"
         );
-        let pending = pending.expect("pending android update");
-        assert_eq!(pending.sha256, valid_hash);
-
-        let (same, no_pending) =
-            evaluate_android_manifest(&manifest, UpdateChannel::Beta, "0.1.2-rc.3").unwrap();
-        assert_eq!(same.status, AppUpdateStatus::UpToDate);
-        assert!(no_pending.is_none());
-
-        let (downgrade, no_pending) =
-            evaluate_android_manifest(&manifest, UpdateChannel::Stable, "0.1.2").unwrap();
-        assert_eq!(downgrade.status, AppUpdateStatus::UpToDate);
-        assert!(no_pending.is_none());
-    }
-
-    #[test]
-    fn rejects_non_https_or_bad_sha256_in_android_manifest() {
-        let insecure = parse_update_manifest(
-            r#"{
-              "version": "0.2.0",
-              "platforms": {
-                "android-aarch64": {
-                  "url": "http://example.com/ride.apk",
-                  "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-                }
-              }
-            }"#,
-        )
-        .unwrap();
-        let err = evaluate_android_manifest(&insecure, UpdateChannel::Stable, "0.1.2").unwrap_err();
-        assert_eq!(err.code, "update_invalid_manifest");
-
-        let bad_hash = parse_update_manifest(
-            r#"{
-              "version": "0.2.0",
-              "platforms": {
-                "android-aarch64": {
-                  "url": "https://example.com/ride.apk",
-                  "sha256": "not-a-sha256"
-                }
-              }
-            }"#,
-        )
-        .unwrap();
-        let err = evaluate_android_manifest(&bad_hash, UpdateChannel::Stable, "0.1.2").unwrap_err();
-        assert_eq!(err.code, "update_invalid_manifest");
+        assert_eq!(
+            validate_sha256_hex("not-a-sha256").unwrap_err().code,
+            "update_invalid_manifest"
+        );
+        assert_eq!(
+            validate_sha256_hex(&"A".repeat(64)).unwrap(),
+            "a".repeat(64)
+        );
     }
 
     #[test]
@@ -1017,9 +798,9 @@ mod tests {
         let updates = tmp.join("updates");
         std::fs::create_dir_all(&updates).unwrap();
 
-        let keep = apk_cache_file_path(&tmp, "0.1.2-rc.3");
-        let stale = updates.join("ride-0.1.2-rc.2.apk");
-        let partial = updates.join("ride-0.1.2-rc.3.apk.part");
+        let keep = apk_cache_file_path(&tmp, "0.1.2-pr.23.45");
+        let stale = updates.join("ride-0.1.2-pr.23.42.apk");
+        let partial = updates.join("ride-0.1.2-pr.23.45.apk.part");
         std::fs::write(&keep, b"abc").unwrap();
         std::fs::write(&stale, b"old").unwrap();
         std::fs::write(&partial, b"partial").unwrap();

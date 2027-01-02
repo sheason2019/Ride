@@ -8,7 +8,7 @@
 ## 一、为什么需要这套约定？
 
 Ride 的各端通过 **4 条独立异步通道**分发：
-1. **Desktop / Android GUI Shell**（`ride-tauri`，通过应用内更新器 `stable.json` / `beta.json` 与 GitHub Releases 发版）；
+1. **Desktop / Android GUI Shell**（`ride-tauri`，直接通过 GitHub Releases 列表按 SemVer 通道与 PR 隔离预发布发版）；
 2. **CLI 与 TUI Shell**（`ride-cli` + `ride-ratatui`，通过 crates.io / `cargo-binstall` 独立发版）；
 3. **官方标准模块**（`ride-std` / `ride-std-ext`，通过 GHCR OCI 独立发版）；
 4. **第三方 / Foundry 模块**（独立仓库或本地打包）。

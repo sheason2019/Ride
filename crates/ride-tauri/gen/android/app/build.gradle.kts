@@ -30,6 +30,10 @@ fun computeSemverVersionCode(versionName: String, fallback: Int): Int {
         val label = parts.firstOrNull()?.lowercase().orEmpty()
         val num = parts.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(0) ?: 0
         when (label) {
+            "pr" -> {
+                val buildNum = parts.getOrNull(2)?.toIntOrNull()?.coerceAtLeast(0) ?: num
+                50 + buildNum.coerceAtMost(49)
+            }
             "dev" -> 100 + num.coerceAtMost(99)
             "alpha" -> 200 + num.coerceAtMost(199)
             "beta" -> 400 + num.coerceAtMost(199)
@@ -40,23 +44,40 @@ fun computeSemverVersionCode(versionName: String, fallback: Int): Int {
     return (major * 10_000 + minor * 100 + patch) * 1_000 + preOffset
 }
 
-val resolvedVersionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+val buildFlavor = System.getenv("RIDE_BUILD_FLAVOR")?.trim()?.lowercase()
+    ?.takeIf { it.isNotEmpty() } ?: "debug"
+val resolvedApplicationId = when (buildFlavor) {
+    "prod" -> "com.ride.app"
+    "dev" -> "com.ride.app.dev"
+    "debug" -> "com.ride.app.debug"
+    else -> error("Unsupported RIDE_BUILD_FLAVOR `$buildFlavor` (expected prod, dev, or debug)")
+}
+val resolvedAppName = when (buildFlavor) {
+    "prod" -> "Ride"
+    "dev" -> "Ride Dev"
+    else -> "Ride Debug"
+}
+val resolvedVersionName = System.getenv("RIDE_APP_VERSION")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: tauriProperties.getProperty("tauri.android.versionName", "1.0")
 val fallbackVersionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
+val explicitVersionCode = System.getenv("RIDE_ANDROID_VERSION_CODE")?.trim()?.toIntOrNull()
+    ?.takeIf { it > 0 }
 
 android {
     compileSdk = System.getenv("ANDROID_COMPILE_SDK")?.toIntOrNull() ?: 36
     namespace = "com.ride.app"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "true"
-        applicationId = "com.ride.app"
+        applicationId = resolvedApplicationId
+        resValue("string", "app_name", resolvedAppName)
+        resValue("string", "main_activity_title", resolvedAppName)
         minSdk = 24
         targetSdk = System.getenv("ANDROID_TARGET_SDK")?.toIntOrNull() ?: 35
-        versionCode = computeSemverVersionCode(resolvedVersionName, fallbackVersionCode)
+        versionCode = explicitVersionCode ?: computeSemverVersionCode(resolvedVersionName, fallbackVersionCode)
         versionName = resolvedVersionName
     }
     buildTypes {
         getByName("debug") {
-            applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
             isDebuggable = true
             isJniDebuggable = true
@@ -69,6 +90,9 @@ android {
             }
         }
         getByName("release") {
+            if (buildFlavor == "debug") {
+                signingConfig = signingConfigs.getByName("debug")
+            }
             optimization {
                enable = true
             }
@@ -89,6 +113,7 @@ android {
     }
     buildFeatures {
         buildConfig = true
+        resValues = true
     }
 }
 
