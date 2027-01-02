@@ -94,9 +94,10 @@ The Reviewer Subagent MUST inspect `git diff origin/main..HEAD` and read the act
 - Maximum **3 rounds**. If still `REJECT` or if resolving a blocker requires a user design decision, stop and escalate to the user.
 
 ### 《Agent 评审裁决单》 & PR Delivery (On `APPROVE`)
-Keep it under 25 lines with clickable `file://` links:
+Keep it under 28 lines with clickable `file://` links:
 1. **分支 / Commit / 净代码量**：`<branch>` (`<sha>`) | `git diff --stat origin/main..HEAD` 摘要
 2. **本地门禁与测试**：`.githooks/pre-commit` + 变更 crate 单测 + UI 构建（若涉及）通过情况
 3. **独立 Reviewer 8 维裁决 (`VERDICT: APPROVE`)**：实测抽检的关键契约对账、视觉一致性（若含 UI）、`D8` 前向/后向兼容性风险披露（若触及边界，明确标出需用户确认项）、删减证据与（若有）自动返工轮次
 4. **远端版本锚定 (`version.mjs status`)**：本地版本 vs 远端 Tag 及建议（保持现值 / 候选 bump）
 5. **PR 交付状态（严禁本地合入 `main`）**：**禁止**在本地执行 `git merge`、`git update-ref refs/heads/main` 或 `git push origin main`。评审通过后将特性分支推送至 `origin/<task>` 并通过 `gh pr create --base main --head <task>` 创建 GitHub PR（PR 正文附裁决单与验证证据），汇报 PR 链接交由用户在 GitHub 上完成合入（推荐 Squash and merge）；未经用户明确指令严禁自行执行 `gh pr merge`。
+6. **真机待验证入列 (`ride-qa-inbox`)**：记录创建的 `qa:pending` GitHub Issue 链接（`#<issue>`，详见 `.agents/skills/ride-qa-inbox/SKILL.md`）或标注 `QA Inbox: N/A (non-runtime)`。

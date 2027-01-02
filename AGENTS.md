@@ -85,10 +85,16 @@
     - 当本地门禁与独立 Reviewer Subagent 给出 `VERDICT: APPROVE` 后：将特性分支整理为清晰提交（多个 WIP/返工提交建议合并为单个干净提交），推送远端分支并通过 `gh pr create --base main --head <task>` 创建 GitHub PR（PR 正文附精简《Agent 评审裁决单》、验证结果与版本锚定结论），再向用户汇报 PR 链接与《Agent 评审裁决单》。
     - 若用户明确要求“先看裁决单再发 PR”或存在版本/协议待拍板项，先展示《Agent 评审裁决单》等待确认后再推送并创建 PR。
     - **严禁未经指令自行合并 PR**：由用户在 GitHub PR 页面（推荐 Squash and merge）或在明确指令下经 `gh pr merge --squash` 完成合入。
+  - **真机待验证清单入列与批量回收（`ride-qa-inbox`，详见 `.agents/skills/ride-qa-inbox/SKILL.md`）**：
+    - 凡触及运行时、UI、TUI、CLI、Android 或 WASM 行为变更的 PR，在 `gh pr create` 后立即通过 `gh issue create -R sheason2019/Ride --label "qa:pending"` 创建一条独立 `[QA]` Issue（区分原生重构建与 `.oci` 模块构件、附 2–6 条真实用户路径 `- [ ]` 验收项），并在 PR 汇报中附带 Issue 链接；纯文档 / 注释 / CI / 技能 / 纯测试 PR 标记 `QA Inbox: N/A (non-runtime)`。
+    - 后续真机验收时通过 `ride-qa-inbox` 触发「**汇总验收单**」（跨 Issue 合并去重待构建构件并按端分组）与「**批量回收**」（通过项关单移除 `qa:pending`，失败项切为 `qa:regression` 保留追踪）。
   ```bash
-  # 1. 评审 VERDICT: APPROVE 后推送特性分支并创建 GitHub PR（不触碰本地 main）：
+  # 1. 评审 VERDICT: APPROVE 后推送特性分支、创建 GitHub PR 并入列 QA Issue（不触碰本地 main）：
   git push -u origin <task>
   gh pr create --base main --head <task> --title "<pr title>" --body "<summary + review verdict>"
+  # 行为变更 PR 紧接创建待真机验证 Issue（纯文档/CI/技能 PR 跳过）：
+  gh issue create -R sheason2019/Ride --label "qa:pending" \
+    --title "[QA] <concise summary> (PR #<pr_number>)" --body "<ride-qa-inbox template>"
 
   # 2. 待 PR 在 GitHub 合入后再同步主仓并清理 worktree（PR 审阅迭代期间可保留 worktree）：
   git -C <repo-root> fetch origin main
