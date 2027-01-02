@@ -47,7 +47,7 @@ for (const name of targets) {
 
   await build({
     root: entryDir,
-    base: './',
+    base: '/',
     clearScreen: false,
     logLevel: 'warn',
     plugins: [createSharedDepsPlugin(uiDir), react(), tailwindcss()],

@@ -300,6 +300,40 @@ fn content_type_for(path: &Path) -> &'static str {
     }
 }
 
+fn allows_index_fallback(raw_path: &str) -> bool {
+    let rel = raw_path.trim_start_matches('/');
+    if rel.starts_with("api/") || rel == "api" || rel.starts_with("assets/") {
+        return false;
+    }
+    !matches!(
+        Path::new(rel)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some(
+            "html"
+                | "htm"
+                | "js"
+                | "mjs"
+                | "css"
+                | "map"
+                | "json"
+                | "wasm"
+                | "png"
+                | "jpg"
+                | "jpeg"
+                | "gif"
+                | "webp"
+                | "svg"
+                | "ico"
+                | "woff"
+                | "woff2"
+                | "txt"
+        )
+    )
+}
+
 fn serve_asset(root: &Path, raw_path: &str, head_only: bool) -> Result<Response, ErrorCode> {
     let Some(candidate) = resolve_asset_path(root, raw_path) else {
         return bytes_response(
@@ -311,7 +345,7 @@ fn serve_asset(root: &Path, raw_path: &str, head_only: bool) -> Result<Response,
     };
     let (resolved, bytes) = match std::fs::read(&candidate) {
         Ok(b) => (candidate, b),
-        Err(err) if err.kind() == ErrorKind::NotFound && !raw_path.contains('.') => {
+        Err(err) if err.kind() == ErrorKind::NotFound && allows_index_fallback(raw_path) => {
             let fallback = root.join("index.html");
             match std::fs::read(&fallback) {
                 Ok(b) => (fallback, b),
@@ -342,4 +376,19 @@ fn serve_asset(root: &Path, raw_path: &str, head_only: bool) -> Result<Response,
     };
     let body = if head_only { Vec::new() } else { bytes };
     bytes_response(200, ctype, cache, body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::allows_index_fallback;
+
+    #[test]
+    fn spa_fallback_allows_dotted_params_and_blocks_static_paths() {
+        assert!(allows_index_fallback("/novels/ch.1/play/save.2"));
+        assert!(allows_index_fallback("/novels/my-story"));
+        assert!(!allows_index_fallback("/assets/missing.js"));
+        assert!(!allows_index_fallback("/api/novel/rpc"));
+        assert!(!allows_index_fallback("/icon.png"));
+        assert!(!allows_index_fallback("/bundle.css"));
+    }
 }

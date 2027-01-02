@@ -27,6 +27,7 @@ object RideHostIpc {
     val activeCentralKey: String,
     val centralMismatch: Boolean,
     val error: String = "",
+    val subframeInitScript: String = "",
   )
 
   data class AssetPipe(
@@ -56,7 +57,15 @@ object RideHostIpc {
         val activeCentralKey = reply.readString() ?: ""
         val centralMismatch = reply.readInt() != 0
         val error = reply.readString() ?: ""
-        return BootstrapResult(shellBaseUrl, shellCsp, activeCentralKey, centralMismatch, error)
+        val subframeInitScript = reply.readString() ?: ""
+        return BootstrapResult(
+          shellBaseUrl,
+          shellCsp,
+          activeCentralKey,
+          centralMismatch,
+          error,
+          subframeInitScript,
+        )
       } finally {
         reply.recycle()
         data.recycle()

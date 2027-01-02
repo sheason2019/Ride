@@ -17,6 +17,7 @@ import {
 } from '@ride/sdk';
 import { ViewLayer, cn } from '@ride/ui';
 import { resolveModuleEntryUrl, type SyncedUiModule } from '../state/hostApi';
+import { normalizeRouteSubPath } from '../state/moduleRoutes';
 import { useBackHandler } from '../state/backStack';
 import {
   getKeyboardAnimatingSnapshot,
@@ -43,10 +44,13 @@ export interface ModuleFrameHostActions {
     options?: PermissionEnsureOptions,
   ) => Promise<PermissionEnsureResult>;
   openPermissionSettings?: (moduleId: string, permission?: string) => Promise<void>;
+  onGuestSubPathChange?: (subPath: string, replace: boolean) => void;
+  onUnconsumedBack?: () => void;
 }
 
 export interface ModuleFrameProps {
   mod: SyncedUiModule | null;
+  instanceKey?: string;
   subPath?: string;
   active?: boolean;
   host?: ModuleFrameHostActions;
@@ -111,12 +115,13 @@ function parseLocalePreference(raw: unknown): LocalePreference {
  *
  * Isolation comes from per-module HTTP(S) subdomain origins plus the standard
  * HTML `sandbox` attribute (blocking top-level navigation and native modals).
- * Incremental shell capabilities (theme, locale, insets, navigation, shell UI
- * preferences) are exchanged directly over `window.postMessage` with exact
- * `event.source` and `targetOrigin` checks.
+ * Incremental shell capabilities (theme, locale, insets, navigation, sub-path
+ * sync, shell UI preferences) are exchanged directly over `window.postMessage`
+ * with exact `event.source` and `targetOrigin` checks.
  */
 export function ModuleFrame({
   mod,
+  instanceKey,
   subPath,
   active = true,
   host,
@@ -130,18 +135,61 @@ export function ModuleFrame({
   className,
 }: ModuleFrameProps) {
   const platform = detectPlatform();
-  const src = mod ? resolveModuleEntryUrl(mod, undefined, subPath, allowedCentralUrl) : '';
-  const targetOrigin = resolveModuleOrigin(src);
-  const frameKey = mod
-    ? `${mod.id}:${src}:${mod.version}:${mod.ui_sha256 ?? ''}:${mod.host_role}`
+  const normalizedSubPath = normalizeRouteSubPath(subPath);
+  const candidateUrl = mod
+    ? resolveModuleEntryUrl(mod, undefined, normalizedSubPath, allowedCentralUrl)
+    : '';
+  const identityKey = mod
+    ? `${instanceKey ?? mod.id}:${mod.id}:${mod.version}:${mod.ui_sha256 ?? ''}:${mod.host_role}:${mod.origin_url}`
     : null;
 
+  const [frameState, setFrameState] = useState<{
+    identityKey: string | null;
+    iframeSrc: string;
+    legacySeq: number;
+  }>({ identityKey, iframeSrc: candidateUrl, legacySeq: 0 });
+  if (frameState.identityKey !== identityKey) {
+    setFrameState({ identityKey, iframeSrc: candidateUrl, legacySeq: 0 });
+  }
+  const iframeSrc = frameState.identityKey === identityKey ? frameState.iframeSrc : candidateUrl;
+  const iframeDomKey = identityKey
+    ? `${identityKey}:${frameState.identityKey === identityKey ? frameState.legacySeq : 0}`
+    : null;
+  const targetOrigin = resolveModuleOrigin(iframeSrc || candidateUrl);
+
   const [loadedFrameKey, setLoadedFrameKey] = useState<string | null>(null);
-  const [guestCanHandleBack, setGuestCanHandleBack] = useState(false);
+  const [sdkCanHandleBack, setSdkCanHandleBack] = useState(false);
+  const [routerCanHandleBack, setRouterCanHandleBack] = useState(false);
+  const sdkCanBackRef = useRef(false);
+  const routerCanBackRef = useRef(false);
+  const updateSdkCanBack = useCallback((next: boolean) => {
+    sdkCanBackRef.current = next;
+    setSdkCanHandleBack(next);
+  }, []);
+  const updateRouterCanBack = useCallback((next: boolean) => {
+    routerCanBackRef.current = next;
+    setRouterCanHandleBack(next);
+  }, []);
+  const guestCanHandleBack = sdkCanHandleBack || routerCanHandleBack;
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const frameKeyRef = useRef(frameKey);
-  frameKeyRef.current = frameKey;
+  const identityKeyRef = useRef(identityKey);
+  identityKeyRef.current = identityKey;
+  const iframeDomKeyRef = useRef(iframeDomKey);
+  iframeDomKeyRef.current = iframeDomKey;
   const frameLoadedRef = useRef(false);
+  const guestRouteSyncRef = useRef(false);
+  const subPathRef = useRef(normalizedSubPath);
+  subPathRef.current = normalizedSubPath;
+  const lastSyncedSubPathRef = useRef(normalizedSubPath);
+  const candidateUrlRef = useRef(candidateUrl);
+  candidateUrlRef.current = candidateUrl;
+  const allowedCentralUrlRef = useRef(allowedCentralUrl);
+  allowedCentralUrlRef.current = allowedCentralUrl;
+  const backReqSeqRef = useRef(0);
+  const pendingBackReqIdRef = useRef<number | null>(null);
+  const lastIdentityForResetRef = useRef<string | null>(null);
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const lastPushedInsetsRef = useRef<string | null>(null);
   const hostRef = useRef(host);
   hostRef.current = host;
@@ -212,8 +260,10 @@ export function ModuleFrame({
       keyboardAnimating: animating,
       navigation: navRef.current,
       preferences: prefsRef.current ? { ...prefsRef.current } : undefined,
+      subPath: subPathRef.current,
     });
     if (sent) {
+      lastSyncedSubPathRef.current = subPathRef.current;
       lastPushedInsetsRef.current = JSON.stringify({
         insets,
         windowChromeTop: chromeTop,
@@ -224,11 +274,49 @@ export function ModuleFrame({
 
   useEffect(() => {
     frameLoadedRef.current = false;
+    guestRouteSyncRef.current = false;
     lastPushedInsetsRef.current = null;
-    setGuestCanHandleBack(false);
-  }, [frameKey]);
+    pendingBackReqIdRef.current = null;
+    if (lastIdentityForResetRef.current !== identityKey) {
+      lastIdentityForResetRef.current = identityKey;
+      lastSyncedSubPathRef.current = subPathRef.current;
+    }
+    updateSdkCanBack(false);
+    updateRouterCanBack(false);
+  }, [iframeDomKey, identityKey, updateSdkCanBack, updateRouterCanBack]);
 
-  useBackHandler(() => postToFrame({ type: 'ride:back' }), active && guestCanHandleBack);
+  useEffect(() => {
+    if (!mod || !identityKey || !candidateUrl) return;
+    if (normalizedSubPath === lastSyncedSubPathRef.current) return;
+    if (guestRouteSyncRef.current) {
+      lastSyncedSubPathRef.current = normalizedSubPath;
+      postToFrame({ type: 'ride:subpath-sync', subPath: normalizedSubPath });
+    } else if (frameLoadedRef.current) {
+      lastSyncedSubPathRef.current = normalizedSubPath;
+      setFrameState((prev) =>
+        prev.identityKey === identityKey
+          ? { ...prev, iframeSrc: candidateUrl, legacySeq: prev.legacySeq + 1 }
+          : { identityKey, iframeSrc: candidateUrl, legacySeq: 0 },
+      );
+    }
+  }, [mod, identityKey, normalizedSubPath, candidateUrl, postToFrame]);
+
+  useBackHandler(() => {
+    const reqId = ++backReqSeqRef.current;
+    if (sdkCanBackRef.current) {
+      pendingBackReqIdRef.current = reqId;
+      const sent = postToFrame({ type: 'ride:back', reqId });
+      if (!sent) pendingBackReqIdRef.current = null;
+      return sent;
+    }
+    if (routerCanBackRef.current) {
+      pendingBackReqIdRef.current = reqId;
+      const sent = postToFrame({ type: 'ride:router-back', reqId });
+      if (!sent) pendingBackReqIdRef.current = null;
+      return sent;
+    }
+    return false;
+  }, active && guestCanHandleBack);
 
   useEffect(() => {
     if (!mod) return undefined;
@@ -392,15 +480,96 @@ export function ModuleFrame({
       const data = event.data;
       if (!data || typeof data !== 'object' || typeof data.type !== 'string') return;
       if (data.type === 'ride:ready') {
+        guestRouteSyncRef.current = guestRouteSyncRef.current || Boolean(data.routeSync);
         frameLoadedRef.current = true;
-        if (frameKeyRef.current) {
-          setLoadedFrameKey(frameKeyRef.current);
+        if (iframeDomKeyRef.current) {
+          setLoadedFrameKey(iframeDomKeyRef.current);
+        }
+        pushEnv();
+        if (
+          !guestRouteSyncRef.current &&
+          subPathRef.current !== lastSyncedSubPathRef.current &&
+          candidateUrlRef.current
+        ) {
+          const latestSub = subPathRef.current;
+          const latestUrl = candidateUrlRef.current;
+          lastSyncedSubPathRef.current = latestSub;
+          setFrameState((prev) =>
+            prev.identityKey === identityKeyRef.current
+              ? { ...prev, iframeSrc: latestUrl, legacySeq: prev.legacySeq + 1 }
+              : prev,
+          );
+        }
+        return;
+      }
+      if (data.type === 'ride:router-ready') {
+        guestRouteSyncRef.current = true;
+        updateRouterCanBack(Boolean(data.routerCanBack));
+        if (
+          typeof data.subPath === 'string' &&
+          subPathRef.current === lastSyncedSubPathRef.current
+        ) {
+          const cleanSub = normalizeRouteSubPath(data.subPath);
+          if (
+            cleanSub !== subPathRef.current &&
+            resolveModuleEntryUrl(mod, undefined, cleanSub, allowedCentralUrlRef.current)
+          ) {
+            lastSyncedSubPathRef.current = cleanSub;
+            subPathRef.current = cleanSub;
+            hostRef.current?.onGuestSubPathChange?.(cleanSub, true);
+          }
         }
         pushEnv();
         return;
       }
+      if (data.type === 'ride:router-back-state') {
+        guestRouteSyncRef.current = true;
+        updateRouterCanBack(Boolean(data.routerCanBack));
+        return;
+      }
+      if (data.type === 'ride:subpath' && typeof data.subPath === 'string') {
+        const cleanSub = normalizeRouteSubPath(data.subPath);
+        if (!resolveModuleEntryUrl(mod, undefined, cleanSub, allowedCentralUrlRef.current)) {
+          return;
+        }
+        lastSyncedSubPathRef.current = cleanSub;
+        subPathRef.current = cleanSub;
+        if (typeof data.routerCanBack === 'boolean') {
+          updateRouterCanBack(data.routerCanBack);
+        }
+        if (typeof data.canHandleBack === 'boolean') {
+          updateSdkCanBack(data.canHandleBack);
+        }
+        hostRef.current?.onGuestSubPathChange?.(cleanSub, Boolean(data.replace));
+        return;
+      }
       if (data.type === 'ride:back-state') {
-        setGuestCanHandleBack(Boolean(data.canHandleBack));
+        updateSdkCanBack(Boolean(data.canHandleBack));
+        return;
+      }
+      if (data.type === 'ride:back-ack') {
+        if (typeof data.canHandleBack === 'boolean') {
+          updateSdkCanBack(data.canHandleBack);
+        }
+        if (typeof data.routerCanBack === 'boolean') {
+          updateRouterCanBack(data.routerCanBack);
+        }
+        if (typeof data.reqId === 'number' && data.reqId !== pendingBackReqIdRef.current) {
+          return;
+        }
+        pendingBackReqIdRef.current = null;
+        if (data.consumed === false && activeRef.current) {
+          if (data.source !== 'router' && routerCanBackRef.current) {
+            const nextReqId =
+              typeof data.reqId === 'number' ? data.reqId : ++backReqSeqRef.current;
+            pendingBackReqIdRef.current = nextReqId;
+            if (!postToFrame({ type: 'ride:router-back', reqId: nextReqId })) {
+              pendingBackReqIdRef.current = null;
+            }
+          } else {
+            hostRef.current?.onUnconsumedBack?.();
+          }
+        }
         return;
       }
       if (data.type === 'ride:rpc' && typeof data.id === 'number' && typeof data.kind === 'string') {
@@ -433,10 +602,10 @@ export function ModuleFrame({
 
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [mod, pushEnv]);
+  }, [mod, pushEnv, postToFrame, updateSdkCanBack, updateRouterCanBack]);
 
-  const loaded = loadedFrameKey === frameKey;
-  const shown = Boolean(mod && frameKey && src && active && loaded);
+  const loaded = loadedFrameKey === iframeDomKey;
+  const shown = Boolean(mod && iframeDomKey && iframeSrc && active && loaded);
 
   // Cross-origin iframes loaded while hidden inside macOS WKWebView can defer
   // committing their GPU backing layer until a geometry/compositor tick fires.
@@ -469,13 +638,13 @@ export function ModuleFrame({
       document.removeEventListener('visibilitychange', onForeground);
       window.removeEventListener('focus', onForeground);
     };
-  }, [shown, frameKey]);
+  }, [shown, iframeDomKey]);
 
-  if (!mod || !frameKey) {
+  if (!mod || !identityKey || !iframeDomKey) {
     return null;
   }
 
-  if (!src) {
+  if (!candidateUrl || !iframeSrc) {
     return (
       <div
         data-testid="module-frame-invalid-url"
@@ -499,16 +668,16 @@ export function ModuleFrame({
     >
       <ViewLayer active={active} shown={shown} testId={`module-frame-slot-${mod.storage_key}`}>
         <iframe
-          key={frameKey}
+          key={iframeDomKey}
           ref={iframeRef}
           data-testid={`module-frame-iframe-${mod.storage_key}`}
           title={mod.id}
-          src={src || undefined}
+          src={iframeSrc || undefined}
           sandbox={MODULE_IFRAME_SANDBOX}
           allow="clipboard-write"
           onLoad={() => {
             frameLoadedRef.current = true;
-            setLoadedFrameKey(frameKey);
+            setLoadedFrameKey(iframeDomKey);
             pushEnv();
           }}
           className="h-full min-h-0 w-full flex-1 border-0 bg-transparent"

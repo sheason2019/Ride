@@ -417,6 +417,8 @@ describe('Android back through the shell', () => {
       ).toBe('true');
       return el;
     });
+    expect(window.location.hash).toBe('#/m/local%2Fmini-notes/board?tab=1');
+    expect(sessionStorage.getItem('ride.workspace.pushedStack')).not.toBeNull();
 
     // Underlying Chat iframe remains mounted in DOM (keep-alive) and inactive while covered
     expect(screen.getByTestId('module-frame-iframe-local_chat-mod')).toBe(chatIframeBefore);
@@ -442,6 +444,8 @@ describe('Android back through the shell', () => {
       ).toBe('true');
     });
     expect(screen.getByTestId('module-frame-iframe-local_chat-mod')).toBe(chatIframeBefore);
+    expect(window.location.hash).toBe('#/m/local%2Fchat-mod');
+    expect(sessionStorage.getItem('ride.workspace.pushedStack')).toBeNull();
 
     // Push again and unwind via Android back: MiniApp -> Chat (keep-alive) -> Central detail
     const { sdk: chatSdk2 } = attachModuleFrameGuest(chatIframeBefore);
@@ -450,6 +454,7 @@ describe('Android back through the shell', () => {
     });
     await waitFor(() => {
       expect(screen.getByTestId('module-frame-iframe-local_mini-notes')).toBeInTheDocument();
+      expect(window.location.hash).toBe('#/m/local%2Fmini-notes/board');
     });
 
     act(() => {
@@ -458,6 +463,7 @@ describe('Android back through the shell', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('module-frame-iframe-local_mini-notes')).not.toBeInTheDocument();
       expect(screen.getByTestId('module-frame-iframe-local_chat-mod')).toBe(chatIframeBefore);
+      expect(window.location.hash).toBe('#/m/local%2Fchat-mod');
     });
     chatSdk2.dispose?.();
     chatSdk.dispose?.();

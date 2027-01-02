@@ -278,6 +278,39 @@ async fn handle_media(path: &str, head_only: bool) -> Result<Response, ErrorCode
     }
 }
 
+fn is_spa_fallback_path(rel_path: &str) -> bool {
+    if rel_path.starts_with("api/") || rel_path == "api" || rel_path.starts_with("assets/") {
+        return false;
+    }
+    let ext = Path::new(rel_path)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(str::to_ascii_lowercase);
+    !matches!(
+        ext.as_deref(),
+        Some(
+            "html"
+                | "htm"
+                | "js"
+                | "mjs"
+                | "css"
+                | "map"
+                | "json"
+                | "wasm"
+                | "png"
+                | "jpg"
+                | "jpeg"
+                | "gif"
+                | "webp"
+                | "svg"
+                | "ico"
+                | "woff"
+                | "woff2"
+                | "txt"
+        )
+    )
+}
+
 fn serve_static_asset(root: &Path, raw_path: &str, head_only: bool) -> Result<Response, ErrorCode> {
     let rel_raw = raw_path.trim_start_matches('/');
     let rel_raw = if rel_raw.is_empty() {
@@ -291,13 +324,23 @@ fn serve_static_asset(root: &Path, raw_path: &str, head_only: bool) -> Result<Re
     let Some(file_path) = resolve_asset_path(root, &decoded) else {
         return text_response(403, "forbidden");
     };
-    let bytes = match std::fs::read(&file_path) {
-        Ok(bytes) => bytes,
+    let (served_path, bytes, is_spa) = match std::fs::read(&file_path) {
+        Ok(bytes) => (file_path, bytes, false),
+        Err(err) if err.kind() == ErrorKind::NotFound && is_spa_fallback_path(&decoded) => {
+            let fallback = root.join("index.html");
+            match std::fs::read(&fallback) {
+                Ok(bytes) => (fallback, bytes, true),
+                Err(err) if err.kind() == ErrorKind::NotFound => {
+                    return text_response(404, "not found");
+                }
+                Err(err) => return text_response(500, &format!("failed to read asset: {err}")),
+            }
+        }
         Err(err) if err.kind() == ErrorKind::NotFound => return text_response(404, "not found"),
         Err(err) => return text_response(500, &format!("failed to read asset: {err}")),
     };
-    let mime = detect_mime(&file_path, &bytes);
-    let cache = if decoded.ends_with(".html") || decoded.ends_with(".htm") {
+    let mime = detect_mime(&served_path, &bytes);
+    let cache = if is_spa || decoded.ends_with(".html") || decoded.ends_with(".htm") {
         "no-cache"
     } else {
         "public, max-age=31536000, immutable"
@@ -523,5 +566,15 @@ mod tests {
             String::from_utf8(format_sse_frame(br#"{"type":"agents"}"#)).unwrap(),
             "data: {\"type\":\"agents\"}\n\n"
         );
+    }
+
+    #[test]
+    fn spa_fallback_allows_routes_and_excludes_assets_and_api() {
+        assert!(is_spa_fallback_path("miniapps"));
+        assert!(is_spa_fallback_path("agents/gpt-4.1"));
+        assert!(is_spa_fallback_path("settings"));
+        assert!(!is_spa_fallback_path("assets/missing.js"));
+        assert!(!is_spa_fallback_path("api/peer/rpc"));
+        assert!(!is_spa_fallback_path("app.css"));
     }
 }

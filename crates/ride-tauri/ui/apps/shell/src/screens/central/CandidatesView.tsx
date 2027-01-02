@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router';
 import {
   ArrowLeft,
   Check,
@@ -38,6 +39,7 @@ import type {
   ModuleView,
 } from '../../state/hostTypes';
 import { useBackHandler } from '../../state/backStack';
+import { formatCentralRoute, parseAppRoute } from '../../state/moduleRoutes';
 import { CandidateModuleDetailView } from './CandidateModuleDetailView';
 import { CandidateSourceDetailView } from './CandidateSourceDetailView';
 
@@ -58,6 +60,8 @@ export function CandidatesView({
 }: CandidatesViewProps) {
   const { t } = useTranslation();
   const { showToast } = useToast();
+  const location = useLocation();
+  const navigate = useNavigate();
   const subscribeIme = useImeComposition();
   const [snapshot, setSnapshot] = useState<CandidateCatalogSnapshot>({
     sources: [],
@@ -68,9 +72,20 @@ export function CandidatesView({
   const [upgradingAll, setUpgradingAll] = useState(false);
   const [busySource, setBusySource] = useState<string | null>(null);
   const [sourcesOpen, setSourcesOpen] = useState(false);
-  const [activeSourceRef, setActiveSourceRef] = useState<string | null>(null);
-  const [activeModuleId, setActiveModuleId] = useState<string | null>(null);
   const [subDrillDir, setSubDrillDir] = useState(1);
+
+  const appRoute = useMemo(
+    () => parseAppRoute(location.pathname, location.search),
+    [location.pathname, location.search],
+  );
+  const activeSourceRef =
+    appRoute.tier === 'central' && appRoute.central.kind === 'candidate-source'
+      ? appRoute.central.sourceRef
+      : null;
+  const activeModuleId =
+    appRoute.tier === 'central' && appRoute.central.kind === 'candidate-module'
+      ? appRoute.central.moduleId
+      : null;
 
   const [subscribeOpen, setSubscribeOpen] = useState(false);
   const [subscribeInput, setSubscribeInput] = useState('');
@@ -215,7 +230,10 @@ export function CandidatesView({
     setBusySource(source.reference);
     try {
       await bridge.candidateUnsubscribe(source.reference);
-      setActiveSourceRef((prev) => (prev === source.reference ? null : prev));
+      if (activeSourceRef === source.reference) {
+        setSubDrillDir(-1);
+        navigate('/central/candidates', { replace: true });
+      }
       await loadSnapshot();
     } catch (err) {
       showToast(asHostFailure(err).message, 'error');
@@ -308,16 +326,35 @@ export function CandidatesView({
     [activeModuleId, snapshot.modules],
   );
 
+  const hasSubDetailRoute = Boolean(activeSourceRef || activeModuleId);
+  const backToCandidatesList = useCallback(() => {
+    setSubDrillDir(-1);
+    navigate('/central/candidates');
+  }, [navigate]);
+
+  useBackHandler(
+    () => {
+      backToCandidatesList();
+      return true;
+    },
+    hasSubDetailRoute,
+  );
+
+  useEffect(() => {
+    if (loading) return;
+    if ((activeSourceRef && !activeSource) || (activeModuleId && !activeModule)) {
+      setSubDrillDir(-1);
+      navigate('/central/candidates', { replace: true });
+    }
+  }, [loading, activeSourceRef, activeSource, activeModuleId, activeModule, navigate]);
+
   if (activeSource) {
     return (
       <CandidateSourceDetailView
         source={activeSource}
         drillDirection={subDrillDir}
         busy={busySource === activeSource.reference}
-        onBack={() => {
-          setSubDrillDir(-1);
-          setActiveSourceRef(null);
-        }}
+        onBack={backToCandidatesList}
         onToggleEnabled={(enabled) => void handleToggleSource(activeSource, enabled)}
         onUnsubscribe={() => void handleUnsubscribe(activeSource)}
       />
@@ -334,10 +371,7 @@ export function CandidatesView({
         busy={installingRef === activeModule.reference || upgradingAll}
         error={itemErrors[activeModule.reference]}
         canRemove={Boolean(bridge.moduleRemove)}
-        onBack={() => {
-          setSubDrillDir(-1);
-          setActiveModuleId(null);
-        }}
+        onBack={backToCandidatesList}
         onInstall={() => void handleInstallModule(activeModule)}
         onRemove={(purge) => handleRemoveModule(activeModule, purge)}
       />
@@ -444,7 +478,12 @@ export function CandidatesView({
                         data-testid={`candidate-source-open-${src.reference}`}
                         onClick={() => {
                           setSubDrillDir(1);
-                          setActiveSourceRef(src.reference);
+                          navigate(
+                            formatCentralRoute({
+                              kind: 'candidate-source',
+                              sourceRef: src.reference,
+                            }),
+                          );
                         }}
                         className="flex min-w-0 flex-1 items-center gap-2.5 text-left outline-none cursor-pointer after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
                       >
@@ -559,7 +598,12 @@ export function CandidatesView({
                 data-testid={`candidate-module-row-${mod.id}`}
                 onClick={() => {
                   setSubDrillDir(1);
-                  setActiveModuleId(mod.id);
+                  navigate(
+                    formatCentralRoute({
+                      kind: 'candidate-module',
+                      moduleId: mod.id,
+                    }),
+                  );
                 }}
                 className="ride-pressable-row flex min-h-[60px] w-full min-w-0 cursor-pointer flex-col gap-1 px-4 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
               >

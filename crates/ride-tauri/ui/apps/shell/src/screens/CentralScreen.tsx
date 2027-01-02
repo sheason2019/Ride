@@ -39,7 +39,12 @@ import type { AppUpdaterController } from '../state/useAppUpdater';
 import type { HostBridge } from '../state/hostBridge';
 import { useBackHandler } from '../state/backStack';
 import { formatFailureSummary } from '../state/hostFailure';
-import { safeDecodeUriComponent } from '../state/moduleRoutes';
+import {
+  formatCentralRoute,
+  parentCentralPath,
+  parseAppRoute,
+  type CentralRoute,
+} from '../state/moduleRoutes';
 import { CentralEntriesSection } from './central/CentralEntriesSection';
 import {
   CentralExtensionsSection,
@@ -82,8 +87,6 @@ export interface CentralScreenProps {
   onRefreshModules: () => Promise<void>;
   onOpenEntry: (moduleId: string) => void;
 }
-
-type CentralSubView = 'list' | 'detail' | 'module' | 'candidates' | 'about' | 'resources';
 
 const ADD_FORM_TRANSITION = {
   enter: {
@@ -138,37 +141,18 @@ export function CentralScreen({
     versionKey: remoteUrl || url,
   });
 
-  const { subView, activeModuleId } = useMemo(() => {
-    const pathname = location.pathname;
-    if (pathname.startsWith('/central/modules/')) {
-      const rawId = pathname.slice('/central/modules/'.length);
-      if (rawId) {
-        return {
-          subView: 'module' as CentralSubView,
-          activeModuleId: safeDecodeUriComponent(rawId),
-        };
-      }
-      return { subView: 'detail' as CentralSubView, activeModuleId: null };
-    }
-    if (pathname === '/central/about') {
-      return { subView: 'about' as CentralSubView, activeModuleId: null };
-    }
-    if (pathname === '/central/resources') {
-      return { subView: 'resources' as CentralSubView, activeModuleId: null };
-    }
-    if (pathname === '/central/candidates') {
-      return { subView: 'candidates' as CentralSubView, activeModuleId: null };
-    }
-    if (pathname === '/central/detail') {
-      return { subView: 'detail' as CentralSubView, activeModuleId: null };
-    }
-    return { subView: 'list' as CentralSubView, activeModuleId: null };
-  }, [location.pathname]);
-
-  const highlightPermission = useMemo(() => {
-    if (subView !== 'module') return null;
-    return new URLSearchParams(location.search).get('permission')?.trim() || null;
-  }, [subView, location.search]);
+  const parsedRoute = useMemo(
+    () => parseAppRoute(location.pathname, location.search),
+    [location.pathname, location.search],
+  );
+  const centralRoute: CentralRoute =
+    parsedRoute.tier === 'central' ? parsedRoute.central : { kind: 'list' };
+  const subView = centralRoute.kind;
+  const activeModuleId = centralRoute.kind === 'module' ? centralRoute.moduleId : null;
+  const highlightPermission =
+    centralRoute.kind === 'module' ? (centralRoute.permission ?? null) : null;
+  const currentCentralPath =
+    parsedRoute.tier === 'central' ? parsedRoute.canonicalPath : '/central';
 
   const [drillDirection, setDrillDirection] = useState(1);
   const [actionBusy, setActionBusy] = useState(false);
@@ -183,8 +167,6 @@ export function CentralScreen({
   const [addFailure, setAddFailure] = useState<HostFailure | null>(null);
   const addFormRef = useRef<HTMLFormElement | null>(null);
   const addUrlInputRef = useRef<HTMLInputElement | null>(null);
-  const aboutReturnPathRef = useRef('/central');
-  const resourcesReturnPathRef = useRef('/central');
 
   const incompatibleModuleNames = useMemo(
     () => findIncompatibleModuleNames(modules, ready, moduleSync),
@@ -279,17 +261,24 @@ export function CentralScreen({
   };
 
   const openModule = (moduleId: string, permission?: string) => {
-    const query = permission ? `?permission=${encodeURIComponent(permission)}` : '';
-    const target = `/central/modules/${encodeURIComponent(moduleId)}${query}`;
+    const fromTrail =
+      centralRoute.kind === 'module' && centralRoute.moduleId !== moduleId
+        ? [...(centralRoute.fromTrail ?? []), centralRoute.moduleId].slice(-16)
+        : undefined;
+    const target = formatCentralRoute({
+      kind: 'module',
+      moduleId,
+      permission,
+      ...(fromTrail && fromTrail.length > 0 ? { fromTrail } : {}),
+    });
     if (location.pathname + location.search === target) return;
     setDrillDirection(1);
-    navigate(target, { state: { fromModule: subView === 'module' } });
+    navigate(target);
   };
 
-  const backFromModule = () => {
+  const backToParent = () => {
     setDrillDirection(-1);
-    if ((location.state as { fromModule?: boolean } | null)?.fromModule) navigate(-1);
-    else navigate('/central/detail');
+    navigate(parentCentralPath(centralRoute));
   };
 
   const activeModule = useMemo(
@@ -316,10 +305,14 @@ export function CentralScreen({
 
   useBackHandler(
     () => {
-      backToList();
+      backToParent();
       return true;
     },
-    subView === 'detail',
+    subView === 'detail' ||
+      subView === 'module' ||
+      subView === 'about' ||
+      subView === 'resources' ||
+      subView === 'candidates',
   );
 
   const openCandidates = () => {
@@ -327,68 +320,15 @@ export function CentralScreen({
     navigate('/central/candidates');
   };
 
-  const backFromCandidates = () => {
-    setDrillDirection(-1);
-    navigate('/central/detail');
-  };
-
-  useBackHandler(
-    () => {
-      backFromModule();
-      return true;
-    },
-    subView === 'module',
-  );
-
   const openAbout = () => {
-    if (location.pathname !== '/central/about') {
-      aboutReturnPathRef.current = location.pathname;
-    }
     setDrillDirection(1);
-    navigate('/central/about');
-  };
-
-  const backFromAbout = () => {
-    setDrillDirection(-1);
-    navigate(aboutReturnPathRef.current || '/central');
+    navigate(formatCentralRoute({ kind: 'about', returnPath: currentCentralPath }));
   };
 
   const openResources = () => {
-    if (location.pathname !== '/central/resources') {
-      resourcesReturnPathRef.current = location.pathname;
-    }
     setDrillDirection(1);
-    navigate('/central/resources');
+    navigate(formatCentralRoute({ kind: 'resources', returnPath: currentCentralPath }));
   };
-
-  const backFromResources = () => {
-    setDrillDirection(-1);
-    navigate(resourcesReturnPathRef.current || '/central');
-  };
-
-  useBackHandler(
-    () => {
-      backFromAbout();
-      return true;
-    },
-    subView === 'about',
-  );
-
-  useBackHandler(
-    () => {
-      backFromResources();
-      return true;
-    },
-    subView === 'resources',
-  );
-
-  useBackHandler(
-    () => {
-      backFromCandidates();
-      return true;
-    },
-    subView === 'candidates',
-  );
 
   const handleSelectCentral = async (targetUrl: string) => {
     if (switchingUrl !== null) return;
@@ -788,7 +728,7 @@ export function CentralScreen({
               bridge={bridge}
               updater={updater}
               drillDirection={effectiveDrillDirection}
-              onBack={backFromAbout}
+              onBack={backToParent}
             />
           ) : subView === 'resources' ? (
             <ResourceMonitorView
@@ -798,15 +738,17 @@ export function CentralScreen({
               centrals={centrals}
               centralStatuses={centralStatuses}
               activeRemoteUrl={remoteUrl}
-              onBack={backFromResources}
+              onBack={backToParent}
             />
-          ) : subView === 'candidates' ? (
+          ) : subView === 'candidates' ||
+            subView === 'candidate-source' ||
+            subView === 'candidate-module' ? (
             <CandidatesView
               key="candidates"
               bridge={bridge}
               drillDirection={effectiveDrillDirection}
               installedModules={modules}
-              onBack={backFromCandidates}
+              onBack={backToParent}
               onRefreshModules={onRefreshModules}
             />
           ) : subView === 'module' && activeModule ? (
@@ -821,7 +763,7 @@ export function CentralScreen({
               highlightPermission={highlightPermission}
               manager={mgr}
               onSelectModule={openModule}
-              onBack={backFromModule}
+              onBack={backToParent}
             />
           ) : (
             <m.section
@@ -966,7 +908,11 @@ export function CentralScreen({
         </div>
       </main>
 
-      {subView !== 'candidates' && subView !== 'about' && subView !== 'resources' && (
+      {subView !== 'candidates' &&
+        subView !== 'candidate-source' &&
+        subView !== 'candidate-module' &&
+        subView !== 'about' &&
+        subView !== 'resources' && (
         <CentralAppSettingsButton
           theme={theme}
           locale={locale}

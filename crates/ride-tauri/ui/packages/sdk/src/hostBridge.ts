@@ -14,6 +14,7 @@ import {
   type RideShellPreferences,
   type RideThemeSnapshot,
   type SubscribeInsetsOptions,
+  type SubPathNavigateOptions,
   type SystemInsets,
   type ThemePreference,
 } from './types';
@@ -39,6 +40,7 @@ export interface HostBridgeEnvPayload {
   keyboardAnimating?: boolean;
   navigation?: NavigationStateSnapshot;
   preferences?: RideShellPreferences;
+  subPath?: string;
 }
 
 export type HostToModuleMessage =
@@ -53,7 +55,9 @@ export type HostToModuleMessage =
     }
   | { type: 'ride:nav-state'; navigation: NavigationStateSnapshot }
   | { type: 'ride:preferences'; preferences: RideShellPreferences }
-  | { type: 'ride:back' }
+  | { type: 'ride:subpath-sync'; subPath: string; replace?: boolean }
+  | { type: 'ride:back'; reqId?: number }
+  | { type: 'ride:router-back'; reqId?: number }
   | {
       type: 'ride:rpc-result';
       id: number;
@@ -63,14 +67,39 @@ export type HostToModuleMessage =
     };
 
 export type ModuleToHostMessage =
-  | { type: 'ride:ready'; sdkVersion?: string }
+  | { type: 'ride:ready'; sdkVersion?: string; routeSync?: boolean }
+  | { type: 'ride:router-ready'; routerCanBack?: boolean; subPath?: string }
+  | { type: 'ride:router-back-state'; routerCanBack: boolean }
   | { type: 'ride:back-state'; canHandleBack: boolean }
+  | {
+      type: 'ride:back-ack';
+      reqId?: number;
+      source?: 'sdk' | 'router';
+      consumed: boolean;
+      canHandleBack?: boolean;
+      routerCanBack?: boolean;
+    }
+  | {
+      type: 'ride:subpath';
+      subPath: string;
+      replace?: boolean;
+      canHandleBack?: boolean;
+      routerCanBack?: boolean;
+    }
   | {
       type: 'ride:rpc';
       id: number;
       kind: HostBridgeRpcKind;
       payload?: unknown;
     };
+
+interface RideInjectedSubframeRouter {
+  getSubPath: () => string;
+  canGoBack: () => boolean;
+  navigate: (subPath: string, options?: SubPathNavigateOptions) => void;
+  goBack: () => boolean;
+  subscribe: (cb: (subPath: string) => void) => () => void;
+}
 
 const DEFAULT_PREFERENCES: RideShellPreferences = {
   theme: 'system',
@@ -114,6 +143,32 @@ function isTargetableOrigin(origin: string | null): origin is string {
   );
 }
 
+function normalizeSubPath(raw: string | undefined): string {
+  const stripped = (raw ?? '').trim().replace(/^#/, '').trim();
+  if (!stripped || stripped === '/') return '/';
+  const qIdx = stripped.indexOf('?');
+  const pathRaw = qIdx < 0 ? stripped : stripped.slice(0, qIdx);
+  const queryRaw = qIdx < 0 ? '' : stripped.slice(qIdx);
+  const cleanPath =
+    !pathRaw || pathRaw === '/' ? '/' : pathRaw.startsWith('/') ? pathRaw : `/${pathRaw}`;
+  const cleanQuery = queryRaw === '?' ? '' : queryRaw;
+  return `${cleanPath}${cleanQuery}`;
+}
+
+function readInitialSubPath(embedded: boolean): string {
+  if (typeof window === 'undefined') return '/';
+  if (!embedded) {
+    return normalizeSubPath(`${window.location.pathname}${window.location.search}`);
+  }
+  if (window.location.hash !== '' || (window.location.pathname === '/' && !window.location.search)) {
+    return '/';
+  }
+  const params = new URLSearchParams(window.location.search);
+  params.delete('v');
+  const qs = params.toString();
+  return normalizeSubPath(`${window.location.pathname}${qs ? `?${qs}` : ''}`);
+}
+
 /**
  * Non-blocking progressive-enhancement bridge between a cross-origin module web page
  * and the embedding Ride Tauri shell over standard `window.postMessage`.
@@ -121,7 +176,7 @@ function isTargetableOrigin(origin: string | null): origin is string {
  * When opened standalone in a browser, returns immediately with browser defaults
  * (no blocking handshake). When embedded in a Ride host iframe, announces `ride:ready`
  * to `window.parent` and applies incremental host updates (theme, locale, insets,
- * host navigation, and shell UI preferences).
+ * host navigation, sub-path sync, and shell UI preferences).
  */
 export function connectHostBridge(): RideModuleSdk {
   let nextId = 1;
@@ -156,11 +211,29 @@ export function connectHostBridge(): RideModuleSdk {
   const frameInsetListeners = new Set<(insets: SystemInsets, meta: HostLayoutMeta) => void>();
   const navStateListeners = new Set<(state: NavigationStateSnapshot) => void>();
   const preferenceListeners = new Set<(prefs: RideShellPreferences) => void>();
+  const subPathListeners = new Set<(subPath: string) => void>();
   const backHandlers: Array<() => boolean> = [];
+  const injectedRouter: RideInjectedSubframeRouter | null =
+    typeof window !== 'undefined'
+      ? ((window as Window & { __RIDE_SUBFRAME_ROUTER__?: RideInjectedSubframeRouter })
+          .__RIDE_SUBFRAME_ROUTER__ ?? null)
+      : null;
+  const subPathStack: string[] = [readInitialSubPath(hostSource !== null)];
+  let userNavigatedSubPath = false;
+  let pendingSubPathSync: { subPath: string; replace: boolean } | null = null;
   let lastSentCanHandleBack = false;
 
+  const currentSubPath = (): string =>
+    injectedRouter ? injectedRouter.getSubPath() : (subPathStack[subPathStack.length - 1] ?? '/');
+  const notifySubPath = (): void => {
+    const cur = currentSubPath();
+    for (const cb of [...subPathListeners]) cb(cur);
+  };
+  const canHandleBack = (): boolean =>
+    injectedRouter ? backHandlers.length > 0 : backHandlers.length > 0 || subPathStack.length > 1;
+
   const syncBackState = (force = false): void => {
-    const next = backHandlers.length > 0;
+    const next = canHandleBack();
     if (!hostSource || !isTargetableOrigin(hostOrigin)) return;
     if (!force && next === lastSentCanHandleBack) return;
     lastSentCanHandleBack = next;
@@ -168,6 +241,59 @@ export function connectHostBridge(): RideModuleSdk {
       { type: 'ride:back-state', canHandleBack: next } satisfies ModuleToHostMessage,
       hostOrigin,
     );
+  };
+
+  const postSubPathToHost = (subPath: string, replace: boolean): void => {
+    const nextCan = canHandleBack();
+    lastSentCanHandleBack = nextCan;
+    if (!hostSource) return;
+    if (isTargetableOrigin(hostOrigin)) {
+      pendingSubPathSync = null;
+      hostSource.postMessage(
+        { type: 'ride:subpath', subPath, replace, canHandleBack: nextCan } satisfies ModuleToHostMessage,
+        hostOrigin,
+      );
+    } else {
+      pendingSubPathSync = { subPath, replace };
+    }
+  };
+
+  const navigateSubPath = (target: string, options?: SubPathNavigateOptions): void => {
+    if (injectedRouter) {
+      injectedRouter.navigate(target, options);
+      return;
+    }
+    userNavigatedSubPath = true;
+    const next = normalizeSubPath(target);
+    const cur = currentSubPath();
+    if (next === cur) return;
+    const replace = Boolean(options?.replace);
+    if (replace) {
+      subPathStack[subPathStack.length - 1] = next;
+    } else {
+      subPathStack.push(next);
+    }
+    if (!hostSource && typeof window !== 'undefined' && typeof window.history?.pushState === 'function') {
+      if (replace) {
+        window.history.replaceState(null, '', next);
+      } else {
+        window.history.pushState(null, '', next);
+      }
+    }
+    notifySubPath();
+    postSubPathToHost(next, replace);
+  };
+
+  const onPopState = (): void => {
+    if (hostSource || injectedRouter || typeof window === 'undefined') return;
+    const next = normalizeSubPath(`${window.location.pathname}${window.location.search}`);
+    if (subPathStack.length > 1 && subPathStack[subPathStack.length - 2] === next) {
+      subPathStack.pop();
+      notifySubPath();
+    } else if (next !== currentSubPath()) {
+      subPathStack[subPathStack.length - 1] = next;
+      notifySubPath();
+    }
   };
 
   const currentMeta = (): HostLayoutMeta => ({
@@ -253,6 +379,13 @@ export function connectHostBridge(): RideModuleSdk {
 
     switch (data.type) {
       case 'ride:env': {
+        if (!injectedRouter && typeof data.subPath === 'string' && !userNavigatedSubPath) {
+          const envSub = normalizeSubPath(data.subPath);
+          if (subPathStack.length === 1 && subPathStack[0] !== envSub) {
+            subPathStack[0] = envSub;
+            notifySubPath();
+          }
+        }
         if (isTargetableOrigin(event.origin)) {
           hostOrigin = event.origin;
           if (queuedRpcs.length > 0) {
@@ -261,7 +394,13 @@ export function connectHostBridge(): RideModuleSdk {
               hostSource.postMessage(item.msg, hostOrigin);
             }
           }
-          syncBackState(true);
+          if (pendingSubPathSync) {
+            const queued = pendingSubPathSync;
+            pendingSubPathSync = null;
+            postSubPathToHost(queued.subPath, queued.replace);
+          } else {
+            syncBackState(true);
+          }
         }
         currentPlatform = data.platform;
         if (data.shell && typeof data.shell.id === 'string' && typeof data.shell.version === 'string') {
@@ -295,12 +434,54 @@ export function connectHostBridge(): RideModuleSdk {
       case 'ride:preferences':
         commitPreferences(data.preferences);
         break;
-      case 'ride:back': {
-        const snapshot = [...backHandlers];
-        for (let i = snapshot.length - 1; i >= 0; i--) {
-          if (snapshot[i]()) break;
+      case 'ride:subpath-sync': {
+        if (injectedRouter) break;
+        const synced = normalizeSubPath(data.subPath);
+        const cur = currentSubPath();
+        if (synced !== cur) {
+          userNavigatedSubPath = true;
+          if (data.replace) {
+            subPathStack[subPathStack.length - 1] = synced;
+          } else if (subPathStack.length > 1 && subPathStack[subPathStack.length - 2] === synced) {
+            subPathStack.pop();
+          } else {
+            subPathStack.push(synced);
+          }
+          notifySubPath();
         }
         syncBackState();
+        break;
+      }
+      case 'ride:back': {
+        let consumed = false;
+        const snapshot = [...backHandlers];
+        for (let i = snapshot.length - 1; i >= 0; i--) {
+          if (snapshot[i]()) {
+            consumed = true;
+            break;
+          }
+        }
+        if (!consumed && !injectedRouter && subPathStack.length > 1) {
+          subPathStack.pop();
+          consumed = true;
+          const next = currentSubPath();
+          notifySubPath();
+          postSubPathToHost(next, true);
+        }
+        const nextCan = canHandleBack();
+        lastSentCanHandleBack = nextCan;
+        if (hostSource && isTargetableOrigin(hostOrigin)) {
+          hostSource.postMessage(
+            {
+              type: 'ride:back-ack',
+              ...(typeof data.reqId === 'number' ? { reqId: data.reqId } : {}),
+              source: 'sdk',
+              consumed,
+              canHandleBack: nextCan,
+            } satisfies ModuleToHostMessage,
+            hostOrigin,
+          );
+        }
         break;
       }
       case 'ride:rpc-result': {
@@ -350,12 +531,20 @@ export function connectHostBridge(): RideModuleSdk {
     });
   };
 
-  if (typeof window !== 'undefined' && hostSource) {
-    window.addEventListener('message', onMessage);
-    hostSource.postMessage(
-      { type: 'ride:ready', sdkVersion: sdkPkg.version } satisfies ModuleToHostMessage,
-      '*',
-    );
+  if (typeof window !== 'undefined') {
+    if (hostSource) {
+      window.addEventListener('message', onMessage);
+      hostSource.postMessage(
+        {
+          type: 'ride:ready',
+          sdkVersion: sdkPkg.version,
+          routeSync: true,
+        } satisfies ModuleToHostMessage,
+        '*',
+      );
+    } else {
+      window.addEventListener('popstate', onPopState);
+    }
   }
 
   return {
@@ -373,7 +562,30 @@ export function connectHostBridge(): RideModuleSdk {
           ...(options?.push ? { push: true } : {}),
           ...(options?.title ? { title: options.title } : {}),
         }),
-      goBack: () => call('navigation:goBack'),
+      goBack: () => {
+        if (injectedRouter) {
+          if (injectedRouter.canGoBack()) {
+            injectedRouter.goBack();
+            return Promise.resolve();
+          }
+          return call('navigation:goBack');
+        }
+        if (subPathStack.length > 1) {
+          subPathStack.pop();
+          const next = currentSubPath();
+          if (
+            !hostSource &&
+            typeof window !== 'undefined' &&
+            typeof window.history?.replaceState === 'function'
+          ) {
+            window.history.replaceState(null, '', next);
+          }
+          notifySubPath();
+          postSubPathToHost(next, true);
+          return Promise.resolve();
+        }
+        return call('navigation:goBack');
+      },
       getState: () => currentNavState,
       subscribeState: (cb) => {
         navStateListeners.add(cb);
@@ -390,6 +602,17 @@ export function connectHostBridge(): RideModuleSdk {
           }
           syncBackState();
         };
+      },
+      getSubPath: currentSubPath,
+      canGoBackSubPath: () =>
+        injectedRouter ? injectedRouter.canGoBack() : subPathStack.length > 1,
+      navigateSubPath,
+      subscribeSubPath: (cb) => {
+        if (injectedRouter) {
+          return injectedRouter.subscribe(cb);
+        }
+        subPathListeners.add(cb);
+        return () => subPathListeners.delete(cb);
       },
     },
     preferences: {
@@ -472,17 +695,20 @@ export function connectHostBridge(): RideModuleSdk {
     dispose: () => {
       if (typeof window !== 'undefined') {
         window.removeEventListener('message', onMessage);
+        window.removeEventListener('popstate', onPopState);
       }
       for (const [, entry] of pending) {
         entry.reject(new Error('Host bridge disposed'));
       }
       pending.clear();
+      pendingSubPathSync = null;
       themeListeners.clear();
       localeListeners.clear();
       insetListeners.clear();
       frameInsetListeners.clear();
       navStateListeners.clear();
       preferenceListeners.clear();
+      subPathListeners.clear();
       backHandlers.length = 0;
     },
   };

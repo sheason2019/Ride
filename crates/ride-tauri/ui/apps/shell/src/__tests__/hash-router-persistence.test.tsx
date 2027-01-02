@@ -92,8 +92,9 @@ describe('HashRouter persistence across boot hydration and sync', () => {
     window.location.hash = '#/m/ghcr.io%2Fexample%2Fdemo-provider/models?filter=openai';
     render(<App bridge={bridge} />);
 
-    // Before routes finish mounting, 404 renders at the exact target URL instead of pushing back to /central.
-    expect(screen.getByTestId('not-found-screen')).toBeInTheDocument();
+    // Before routes finish mounting, a neutral resolving placeholder renders at the exact target URL instead of flashing 404 or bouncing to /central.
+    expect(screen.getByTestId('workspace-resolving-screen')).toBeInTheDocument();
+    expect(screen.queryByTestId('not-found-screen')).not.toBeInTheDocument();
     expect(screen.queryByTestId('central-screen')).not.toBeInTheDocument();
     expect(window.location.hash).toBe(
       '#/m/ghcr.io%2Fexample%2Fdemo-provider/models?filter=openai',
@@ -109,8 +110,9 @@ describe('HashRouter persistence across boot hydration and sync', () => {
       });
     });
 
-    // Still waiting on uiModulesList: stay on 404 at the preserved URL.
-    expect(screen.getByTestId('not-found-screen')).toBeInTheDocument();
+    // Still waiting on uiModulesList: stay on resolving placeholder at the preserved URL.
+    expect(screen.getByTestId('workspace-resolving-screen')).toBeInTheDocument();
+    expect(screen.queryByTestId('not-found-screen')).not.toBeInTheDocument();
     expect(screen.queryByTestId('central-screen')).not.toBeInTheDocument();
     expect(window.location.hash).toBe(
       '#/m/ghcr.io%2Fexample%2Fdemo-provider/models?filter=openai',
@@ -120,11 +122,12 @@ describe('HashRouter persistence across boot hydration and sync', () => {
       uiDef.resolve([providerMod]);
     });
 
-    // Once mounted, the 404 page transitions in-place into the live module iframe.
+    // Once mounted, the resolving placeholder transitions in-place into the live module iframe.
     const iframe = (await screen.findByTestId(
       'module-frame-iframe-demo-provider--abc123',
     )) as HTMLIFrameElement;
     await waitFor(() => {
+      expect(screen.queryByTestId('workspace-resolving-screen')).not.toBeInTheDocument();
       expect(screen.queryByTestId('not-found-screen')).not.toBeInTheDocument();
     });
     const { sdk } = attachModuleFrameGuest(iframe);
@@ -265,9 +268,10 @@ describe('HashRouter persistence across boot hydration and sync', () => {
       emit?.({ type: 'ui_modules', data: [] });
     });
 
-    // Still on Tier-2 URL via 404 while sync is in progress; must NOT bounce back to #/central.
+    // Still on Tier-2 URL via resolving placeholder while sync is in progress; must NOT flash 404 or bounce back to #/central.
     expect(window.location.hash).toBe('#/m/ghcr.io%2Fexample%2Fdemo-provider/models');
-    expect(screen.getByTestId('not-found-screen')).toBeInTheDocument();
+    expect(screen.getByTestId('workspace-resolving-screen')).toBeInTheDocument();
+    expect(screen.queryByTestId('not-found-screen')).not.toBeInTheDocument();
     expect(screen.queryByTestId('central-screen')).not.toBeInTheDocument();
 
     act(() => {
@@ -280,7 +284,8 @@ describe('HashRouter persistence across boot hydration and sync', () => {
     });
 
     expect(window.location.hash).toBe('#/m/ghcr.io%2Fexample%2Fdemo-provider/models');
-    expect(screen.getByTestId('not-found-screen')).toBeInTheDocument();
+    expect(screen.getByTestId('workspace-resolving-screen')).toBeInTheDocument();
+    expect(screen.queryByTestId('not-found-screen')).not.toBeInTheDocument();
     expect(screen.queryByTestId('central-screen')).not.toBeInTheDocument();
 
     // Now sync finishes: module_sync: ready arrives slightly ahead of ui_modules.
@@ -303,6 +308,7 @@ describe('HashRouter persistence across boot hydration and sync', () => {
       'module-frame-iframe-demo-provider--abc123',
     )) as HTMLIFrameElement;
     await waitFor(() => {
+      expect(screen.queryByTestId('workspace-resolving-screen')).not.toBeInTheDocument();
       expect(screen.queryByTestId('not-found-screen')).not.toBeInTheDocument();
     });
     const { sdk } = attachModuleFrameGuest(iframe);
@@ -311,6 +317,84 @@ describe('HashRouter persistence across boot hydration and sync', () => {
     );
     expect(window.location.hash).toBe('#/m/ghcr.io%2Fexample%2Fdemo-provider/models');
     sdk.dispose?.();
+  });
+
+  it('transitions from resolving placeholder to 404 once boot and uiModules settle and target module does not exist', async () => {
+    await i18n.changeLanguage('en');
+    const bridge = makePersistedBridge({
+      bootStatus: vi.fn().mockResolvedValue({
+        ready: true,
+        connection_ready: true,
+        ui_module_count: 0,
+        url: 'http://127.0.0.1:17433',
+        module_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
+      }),
+      uiModulesList: vi.fn().mockResolvedValue([]),
+      moduleWebTarget: vi.fn().mockResolvedValue(null),
+    });
+
+    window.location.hash = '#/m/nonexistent-mod/details';
+    render(<App bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('not-found-screen')).toBeInTheDocument();
+      expect(screen.queryByTestId('workspace-resolving-screen')).not.toBeInTheDocument();
+    });
+    expect(window.location.hash).toBe('#/m/nonexistent-mod/details');
+  });
+
+  it('restores Central candidate source and module routes via URL and unwinds cleanly to /central/candidates', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    const bridge = makePersistedBridge({
+      candidateList: vi.fn().mockResolvedValue({
+        sources: [
+          {
+            reference: 'ghcr.io/example/catalog:latest',
+            enabled: true,
+            builtin: false,
+            last_synced: '2026-12-30T00:00:00Z',
+            module_count: 1,
+          },
+        ],
+        modules: [
+          {
+            id: 'local/candidate-demo',
+            name: 'Candidate Demo',
+            summary: 'Demo candidate module',
+            source_ref: 'ghcr.io/example/catalog:latest',
+            latest_version: '0.2.0',
+            status: 'not_installed',
+            compatible: true,
+            install_spec: 'ghcr.io/example/candidate-demo:0.2.0',
+          },
+        ],
+      }),
+    });
+
+    window.location.hash = '#/central/candidates/sources/ghcr.io%2Fexample%2Fcatalog%3Alatest';
+    render(<App bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('candidate-source-detail-view')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('candidate-source-detail-back-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('candidates-view')).toBeInTheDocument();
+      expect(window.location.hash).toBe('#/central/candidates');
+    });
+
+    await act(async () => {
+      window.location.hash = '#/central/candidates/modules/local%2Fcandidate-demo';
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('candidate-module-detail-view')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('candidate-module-detail-back-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('candidates-view')).toBeInTheDocument();
+      expect(window.location.hash).toBe('#/central/candidates');
+    });
   });
 
   it('stays on 404 for undefined routes and returns home only when the user clicks Back to home', async () => {
@@ -333,5 +417,34 @@ describe('HashRouter persistence across boot hydration and sync', () => {
       expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
     expect(window.location.hash).toBe('#/central');
+  });
+
+  it('exits workspace-resolving-screen cleanly when uiModulesList fails and bootStatus omits ui_modules', async () => {
+    await i18n.changeLanguage('en');
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const bridge = makePersistedBridge({
+        bootStatus: vi.fn().mockResolvedValue({
+          ready: true,
+          connection_ready: true,
+          ui_module_count: 0,
+          url: 'http://127.0.0.1:17433',
+          module_sync: { phase: 'ready' },
+        }),
+        uiModulesList: vi.fn().mockRejectedValue(new Error('rpc failed')),
+        moduleWebTarget: vi.fn().mockResolvedValue(null),
+      });
+
+      window.location.hash = '#/m/missing-mod';
+      render(<App bridge={bridge} />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('not-found-screen')).toBeInTheDocument();
+        expect(screen.queryByTestId('workspace-resolving-screen')).not.toBeInTheDocument();
+      });
+      expect(screen.getByTestId('not-found-path')).toHaveTextContent('/m/missing-mod');
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

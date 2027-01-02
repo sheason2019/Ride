@@ -247,6 +247,7 @@ pub extern "system" fn Java_com_ride_app_RideHostJni_nativeBootstrapInfo(
             "devUrl": shell_assets::shell_dev_url(),
             "csp": shell_assets::shell_csp(),
             "activeCentralKey": active_central_key,
+            "subframeInitScript": crate::SUBFRAME_ROUTER_INIT_SCRIPT,
         }),
         Err(err) => json!({
             "error": err,

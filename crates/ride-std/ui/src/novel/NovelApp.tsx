@@ -12,6 +12,7 @@ import {
 } from '@ride/ui';
 import type { RideModuleSdk } from '@ride/sdk';
 import { L2TopBar } from '../shared/L2TopBar';
+import { safeDecodeSegment, useModuleRoute } from '../shared/useModuleRoute';
 import { novelRpc, subscribeNovelCatalogStream } from './api';
 import { NovelDetailView } from './NovelDetailView';
 import { PlayView } from './PlayView';
@@ -19,83 +20,68 @@ import type { NovelSaveSummary, NovelSummary } from './types';
 
 const CHROME_TOP_EXPR = 'calc(var(--ride-chrome-top, 72px) + var(--inset-top, 0px))';
 const MAX_CONTINUE_NOVELS = 3;
-const NOVEL_ROUTE_STORAGE_KEY = 'ride.novel.route';
 
 type NovelRoute =
   | { kind: 'library' }
   | { kind: 'detail'; novelId: string }
   | { kind: 'play'; novelId: string; saveId: string };
 
-function readSavedNovelRoute(): NovelRoute {
-  try {
-    if (typeof sessionStorage === 'undefined') return { kind: 'library' };
-    const raw = sessionStorage.getItem(NOVEL_ROUTE_STORAGE_KEY);
-    if (!raw) return { kind: 'library' };
-    const parsed = JSON.parse(raw) as Partial<NovelRoute> & {
-      novelId?: unknown;
-      saveId?: unknown;
-    };
-    if (
-      parsed.kind === 'play' &&
-      typeof parsed.novelId === 'string' &&
-      parsed.novelId.length > 0 &&
-      typeof parsed.saveId === 'string' &&
-      parsed.saveId.length > 0
-    ) {
-      return { kind: 'play', novelId: parsed.novelId, saveId: parsed.saveId };
+function parseNovelSubPath(subPath: string): NovelRoute {
+  const pathOnly = subPath.split('?')[0] ?? '/';
+  const parts = pathOnly.split('/').filter(Boolean);
+  if (parts.length === 4 && parts[0] === 'novels' && parts[2] === 'play') {
+    const novelId = safeDecodeSegment(parts[1]);
+    const saveId = safeDecodeSegment(parts[3]);
+    if (novelId && saveId) {
+      return { kind: 'play', novelId, saveId };
     }
-    if (
-      parsed.kind === 'detail' &&
-      typeof parsed.novelId === 'string' &&
-      parsed.novelId.length > 0
-    ) {
-      return { kind: 'detail', novelId: parsed.novelId };
+  }
+  if (parts.length === 2 && parts[0] === 'novels') {
+    const novelId = safeDecodeSegment(parts[1]);
+    if (novelId) {
+      return { kind: 'detail', novelId };
     }
-  } catch {
-    // ignore storage errors in restricted contexts
   }
   return { kind: 'library' };
 }
 
-function writeSavedNovelRoute(route: NovelRoute): void {
-  try {
-    if (typeof sessionStorage === 'undefined') return;
-    if (route.kind === 'library') {
-      sessionStorage.removeItem(NOVEL_ROUTE_STORAGE_KEY);
-    } else {
-      sessionStorage.setItem(NOVEL_ROUTE_STORAGE_KEY, JSON.stringify(route));
-    }
-  } catch {
-    // ignore storage errors in restricted contexts
+function formatNovelSubPath(route: NovelRoute): string {
+  if (route.kind === 'play') {
+    return `/novels/${encodeURIComponent(route.novelId)}/play/${encodeURIComponent(route.saveId)}`;
   }
+  if (route.kind === 'detail') {
+    return `/novels/${encodeURIComponent(route.novelId)}`;
+  }
+  return '/';
+}
+
+function resolveNovelParentSubPath(subPath: string): string | null {
+  const parsed = parseNovelSubPath(subPath);
+  if (parsed.kind === 'play') return formatNovelSubPath({ kind: 'detail', novelId: parsed.novelId });
+  if (parsed.kind === 'detail') return '/';
+  return null;
 }
 
 export function NovelApp({ sdk }: { sdk: RideModuleSdk }) {
   const { t } = useTranslation();
-  const [route, setRoute] = useState<NovelRoute>(readSavedNovelRoute);
+  const { subPath, pushSubPath, replaceSubPath, goBackSubRoute } = useModuleRoute(
+    sdk,
+    resolveNovelParentSubPath,
+  );
+  const route = useMemo(() => parseNovelSubPath(subPath), [subPath]);
   const [novels, setNovels] = useState<NovelSummary[]>([]);
   const [recentSaves, setRecentSaves] = useState<NovelSaveSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    writeSavedNovelRoute(route);
-  }, [route]);
-
-  useEffect(() => {
-    if (route.kind === 'library' || !sdk.navigation.registerBackHandler) return;
-    return sdk.navigation.registerBackHandler(() => {
-      if (route.kind === 'play') {
-        setRoute({ kind: 'detail', novelId: route.novelId });
-        return true;
-      }
-      if (route.kind === 'detail') {
-        setRoute({ kind: 'library' });
-        return true;
-      }
-      return false;
-    });
-  }, [sdk, route]);
+  const pushRoute = useCallback(
+    (next: NovelRoute) => pushSubPath(formatNovelSubPath(next)),
+    [pushSubPath],
+  );
+  const replaceRoute = useCallback(
+    (next: NovelRoute) => replaceSubPath(formatNovelSubPath(next)),
+    [replaceSubPath],
+  );
 
   const loadGenRef = useRef(0);
   const loadLibrary = useCallback(async () => {
@@ -157,13 +143,7 @@ export function NovelApp({ sdk }: { sdk: RideModuleSdk }) {
   }, [recentSaves, novelById]);
 
   if (route.kind === 'play') {
-    return (
-      <PlayView
-        sdk={sdk}
-        saveId={route.saveId}
-        onBack={() => setRoute({ kind: 'detail', novelId: route.novelId })}
-      />
-    );
+    return <PlayView sdk={sdk} saveId={route.saveId} onBack={goBackSubRoute} />;
   }
 
   if (route.kind === 'detail') {
@@ -171,11 +151,11 @@ export function NovelApp({ sdk }: { sdk: RideModuleSdk }) {
       <NovelDetailView
         sdk={sdk}
         novelId={route.novelId}
-        onBack={() => setRoute({ kind: 'library' })}
+        onBack={goBackSubRoute}
         onOpenSave={(save: NovelSaveSummary) =>
-          setRoute({ kind: 'play', novelId: route.novelId, saveId: save.save_id })
+          pushRoute({ kind: 'play', novelId: route.novelId, saveId: save.save_id })
         }
-        onDeleted={() => setRoute({ kind: 'library' })}
+        onDeleted={() => replaceRoute({ kind: 'library' })}
       />
     );
   }
@@ -204,7 +184,7 @@ export function NovelApp({ sdk }: { sdk: RideModuleSdk }) {
                     type="button"
                     data-testid={`novel-continue-item-${novel.id}`}
                     onClick={() =>
-                      setRoute({ kind: 'play', novelId: novel.id, saveId: latestSave.save_id })
+                      pushRoute({ kind: 'play', novelId: novel.id, saveId: latestSave.save_id })
                     }
                     className="ride-pressable-row flex min-h-[56px] w-full cursor-pointer items-center gap-3 px-4 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
                   >
@@ -275,7 +255,7 @@ export function NovelApp({ sdk }: { sdk: RideModuleSdk }) {
                     key={item.id}
                     type="button"
                     data-testid={`novel-item-${item.id}`}
-                    onClick={() => setRoute({ kind: 'detail', novelId: item.id })}
+                    onClick={() => pushRoute({ kind: 'detail', novelId: item.id })}
                     className="ride-pressable-row flex w-full cursor-pointer items-start gap-3.5 px-4 py-3.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
                   >
                     <span className="mt-0.5 inline-flex size-11 shrink-0 items-center justify-center rounded-2xl bg-primary/12 text-primary">
