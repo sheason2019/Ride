@@ -28,6 +28,7 @@ import {
 import { asHostFailure, getDefaultHostBridge, type HostBridge } from './hostBridge';
 import {
   makeModuleAppPath,
+  parseAppRoute,
   parseWorkspaceLocation,
 } from './moduleRoutes';
 
@@ -94,6 +95,7 @@ export function useHostShell(customBridge?: HostBridge) {
     EMPTY_PENDING_PERMISSIONS,
   );
   const [uiModules, setUiModules] = useState<SyncedUiModule[]>([]);
+  const [uiModulesLoaded, setUiModulesLoaded] = useState(false);
   const [moduleSync, setModuleSync] = useState<ModuleSyncState>({ phase: 'connecting' });
   const [lastModulesUpdate, setLastModulesUpdate] = useState<
     (ModulesUpdatedEvent & { seq: number }) | null
@@ -148,9 +150,9 @@ export function useHostShell(customBridge?: HostBridge) {
 
   const dedicatedEntry = useMemo(() => getDedicatedEntryContext(), []);
 
-  // Canonicalize bare root '/' to '/central' (or consume a pending Android
-  // hash route / dedicated entry module path); unknown routes stay untouched so
-  // 404 renders cleanly.
+  // Canonicalize bare root '/' and legacy /settings aliases (or consume a
+  // pending Android hash route / dedicated entry module path); unknown routes
+  // stay untouched so 404 renders cleanly.
   useEffect(() => {
     if (!dedicatedEntry) {
       const pendingRoute = consumeAndroidInitialHashRoute();
@@ -159,13 +161,19 @@ export function useHostShell(customBridge?: HostBridge) {
         return;
       }
     }
-    if (location.pathname === '/') {
+    const parsed = parseAppRoute(location.pathname, location.search);
+    if (parsed.tier === 'root') {
       const target = dedicatedEntry
         ? makeModuleAppPath(dedicatedEntry.moduleId, dedicatedEntry.initialSubPath || '/')
         : '/central';
       navigateRef.current(target, { replace: true });
+    } else if (
+      parsed.tier === 'central' &&
+      (location.pathname === '/settings' || location.pathname === '/settings/modules')
+    ) {
+      navigateRef.current(parsed.canonicalPath, { replace: true });
     }
-  }, [location.pathname, dedicatedEntry]);
+  }, [location.pathname, location.search, dedicatedEntry]);
 
   const openCentralPage = useCallback((detail = false, moduleId?: string, permission?: string) => {
     if (moduleId) {
@@ -232,10 +240,12 @@ export function useHostShell(customBridge?: HostBridge) {
       case 'ui_modules':
         uiModulesRevisionRef.current += 1;
         setUiModules(frame.data ?? []);
+        setUiModulesLoaded(true);
         break;
       case 'modules_updated':
         uiModulesRevisionRef.current += 1;
         setUiModules(frame.data.ui_modules ?? []);
+        setUiModulesLoaded(true);
         setLastModulesUpdate({
           ...frame.data,
           seq: ++modulesUpdateSeqRef.current,
@@ -301,8 +311,13 @@ export function useHostShell(customBridge?: HostBridge) {
     if (list) {
       setRawModules(list);
     }
-    if (uiMods && uiModulesRevisionRef.current === revBefore) {
-      setUiModules(uiMods);
+    if (uiModulesRevisionRef.current === revBefore) {
+      if (uiMods) {
+        setUiModules(uiMods);
+      }
+      setUiModulesLoaded(true);
+    } else if (!bridge.uiModulesList) {
+      setUiModulesLoaded(true);
     }
     if (Array.isArray(pending)) {
       setPendingPermissions(pending);
@@ -338,6 +353,7 @@ export function useHostShell(customBridge?: HostBridge) {
         setRawModules(null);
         setPendingPermissions(EMPTY_PENDING_PERMISSIONS);
         setUiModules([]);
+        setUiModulesLoaded(false);
         return;
       }
       const connReady = deriveConnectionReady(status);
@@ -349,6 +365,9 @@ export function useHostShell(customBridge?: HostBridge) {
       setError(null);
       if (Array.isArray(status.ui_modules)) {
         setUiModules(status.ui_modules);
+        setUiModulesLoaded(true);
+      } else {
+        setUiModulesLoaded(false);
       }
       if (Array.isArray(status.modules)) {
         setRawModules(status.modules);
@@ -374,6 +393,7 @@ export function useHostShell(customBridge?: HostBridge) {
         setRawModules(null);
         setPendingPermissions(EMPTY_PENDING_PERMISSIONS);
         setUiModules([]);
+        setUiModulesLoaded(false);
       } finally {
         setBooting(false);
       }
@@ -523,6 +543,7 @@ export function useHostShell(customBridge?: HostBridge) {
         setRawModules(null);
         setPendingPermissions(EMPTY_PENDING_PERMISSIONS);
         setUiModules([]);
+        setUiModulesLoaded(false);
         if (locationRef.current.pathname.startsWith('/m/')) {
           navigateRef.current('/central', { replace: true });
         }
@@ -558,6 +579,7 @@ export function useHostShell(customBridge?: HostBridge) {
     modulesLoaded,
     pendingPermissions,
     uiModules,
+    uiModulesLoaded,
     moduleSync,
     lastModulesUpdate,
     lastPermissionGuide,

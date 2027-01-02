@@ -217,7 +217,17 @@ describe('WinUI single-window titlebar tabs on desktop', () => {
     expect(novelCloseIcon).toHaveAttribute('height', '9');
     expect(document.title).toBe('动态小说 — Ride');
 
-    // Switch Novel -> Console -> Chat -> Novel: exact same iframe DOM nodes stay mounted.
+    // Guest pushes sub-path inside Novel -> Shell URL reflects it without reloading iframe.
+    const { sdk: novelSdk } = attachModuleFrameGuest(novelIframe);
+    act(() => {
+      novelSdk.navigation.navigateSubPath?.('/novels/demo');
+    });
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#/m/ride-std-ext-novel/novels/demo');
+    });
+    expect(screen.getByTestId('module-frame-iframe-ride-std-ext-novel')).toBe(novelIframe);
+
+    // Switch Novel -> Console -> Chat -> Novel: exact same iframe DOM nodes stay mounted and sub-path is preserved.
     await user.click(screen.getByTestId('desktop-tab-central'));
     await waitFor(() => {
       expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
@@ -243,9 +253,12 @@ describe('WinUI single-window titlebar tabs on desktop', () => {
         'aria-selected',
         'true',
       );
+      expect(window.location.hash).toBe('#/m/ride-std-ext-novel/novels/demo');
     });
     expect(screen.getByTestId('module-frame-iframe-ride-std-ext-novel')).toBe(novelIframe);
+    expect(novelSdk.navigation.getSubPath?.()).toBe('/novels/demo');
 
+    novelSdk.dispose?.();
     chatSdk.dispose?.();
   });
 

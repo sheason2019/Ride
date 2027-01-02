@@ -1,10 +1,13 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { RideMotionProvider, ToastProvider, TooltipProvider } from '@ride/ui';
-import type { RideModuleSdk } from '@ride/sdk';
+import { connectHostBridge, type RideModuleSdk } from '@ride/sdk';
 import stdEn from '../i18n/en.json';
 import stdZh from '../i18n/zh.json';
 import { NovelApp } from '../novel/NovelApp';
@@ -27,15 +30,52 @@ if (!i18n.isInitialized) {
   });
 }
 
-function makeSdk(): RideModuleSdk {
-  return {
+function makeSdk(initialSubPath = '/'): {
+  sdk: RideModuleSdk;
+  backHandlers: Array<() => boolean>;
+} {
+  const subPathStack: string[] = [initialSubPath];
+  const subPathListeners = new Set<(subPath: string) => void>();
+  const backHandlers: Array<() => boolean> = [];
+  const emitSubPath = () => {
+    const cur = subPathStack[subPathStack.length - 1] ?? '/';
+    for (const cb of subPathListeners) cb(cur);
+  };
+  const sdk: RideModuleSdk = {
     theme: {
       getSnapshot: () => ({ mode: 'light' }),
       onChange: () => () => {},
     },
     navigation: {
       navigateApp: vi.fn().mockResolvedValue(undefined),
-      goBack: vi.fn().mockResolvedValue(undefined),
+      goBack: vi.fn().mockImplementation(async () => {
+        if (subPathStack.length > 1) {
+          subPathStack.pop();
+          emitSubPath();
+        }
+      }),
+      getSubPath: () => subPathStack[subPathStack.length - 1] ?? '/',
+      navigateSubPath: (subPath, options) => {
+        if (options?.replace) {
+          subPathStack[subPathStack.length - 1] = subPath;
+        } else if (subPathStack[subPathStack.length - 1] !== subPath) {
+          subPathStack.push(subPath);
+        }
+        emitSubPath();
+      },
+      subscribeSubPath: (cb) => {
+        subPathListeners.add(cb);
+        return () => {
+          subPathListeners.delete(cb);
+        };
+      },
+      registerBackHandler: (handler) => {
+        backHandlers.push(handler);
+        return () => {
+          const idx = backHandlers.lastIndexOf(handler);
+          if (idx >= 0) backHandlers.splice(idx, 1);
+        };
+      },
     },
     layout: {
       getSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
@@ -47,6 +87,7 @@ function makeSdk(): RideModuleSdk {
       getLocale: () => 'zh',
     },
   };
+  return { sdk, backHandlers };
 }
 
 class MockEventSource {
@@ -197,7 +238,7 @@ describe('NovelApp C-End Dynamic Novel MiniApp UI', () => {
       <RideMotionProvider>
         <TooltipProvider>
           <ToastProvider>
-            <NovelApp sdk={makeSdk()} />
+            <NovelApp sdk={makeSdk().sdk} />
           </ToastProvider>
         </TooltipProvider>
       </RideMotionProvider>,
@@ -447,7 +488,7 @@ describe('NovelApp C-End Dynamic Novel MiniApp UI', () => {
       <RideMotionProvider>
         <TooltipProvider>
           <ToastProvider>
-            <NovelApp sdk={makeSdk()} />
+            <NovelApp sdk={makeSdk().sdk} />
           </ToastProvider>
         </TooltipProvider>
       </RideMotionProvider>,
@@ -467,30 +508,11 @@ describe('NovelApp C-End Dynamic Novel MiniApp UI', () => {
     });
   });
 
-  it('persists active sub-route in sessionStorage and unwinds play -> detail -> library via registerBackHandler', async () => {
+  it('hydrates deep sub-route from sdk.navigation and unwinds play -> detail -> library via registerBackHandler', async () => {
     await i18n.changeLanguage('zh');
     globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
 
-    const backHandlers: Array<() => boolean> = [];
-    const sdk: RideModuleSdk = {
-      ...makeSdk(),
-      navigation: {
-        navigateApp: vi.fn().mockResolvedValue(undefined),
-        goBack: vi.fn().mockResolvedValue(undefined),
-        registerBackHandler: (handler) => {
-          backHandlers.push(handler);
-          return () => {
-            const idx = backHandlers.lastIndexOf(handler);
-            if (idx >= 0) backHandlers.splice(idx, 1);
-          };
-        },
-      },
-    };
-
-    sessionStorage.setItem(
-      'ride.novel.route',
-      JSON.stringify({ kind: 'play', novelId: 'mist-harbor-clocktower', saveId: 'save-1' }),
-    );
+    const { sdk, backHandlers } = makeSdk('/novels/mist-harbor-clocktower/play/save-1');
 
     globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       const req = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
@@ -540,6 +562,7 @@ describe('NovelApp C-End Dynamic Novel MiniApp UI', () => {
     );
 
     expect(screen.getByTestId('novel-play-screen')).toBeInTheDocument();
+    expect(sdk.navigation.getSubPath?.()).toBe('/novels/mist-harbor-clocktower/play/save-1');
     expect(backHandlers.length).toBeGreaterThan(0);
 
     // Back from play -> detail
@@ -548,6 +571,7 @@ describe('NovelApp C-End Dynamic Novel MiniApp UI', () => {
     });
     await waitFor(() => {
       expect(screen.getByTestId('novel-detail-screen')).toBeInTheDocument();
+      expect(sdk.navigation.getSubPath?.()).toBe('/novels/mist-harbor-clocktower');
     });
 
     // Back from detail -> library
@@ -556,8 +580,8 @@ describe('NovelApp C-End Dynamic Novel MiniApp UI', () => {
     });
     await waitFor(() => {
       expect(screen.getByTestId('novel-library-screen')).toBeInTheDocument();
+      expect(sdk.navigation.getSubPath?.()).toBe('/');
     });
-    expect(sessionStorage.getItem('ride.novel.route')).toBeNull();
     expect(backHandlers.length).toBe(0);
   });
 
@@ -599,7 +623,7 @@ describe('NovelApp C-End Dynamic Novel MiniApp UI', () => {
       <RideMotionProvider>
         <TooltipProvider>
           <ToastProvider>
-            <NovelApp sdk={makeSdk()} />
+            <NovelApp sdk={makeSdk().sdk} />
           </ToastProvider>
         </TooltipProvider>
       </RideMotionProvider>,
@@ -654,10 +678,6 @@ describe('NovelApp C-End Dynamic Novel MiniApp UI', () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
-    sessionStorage.setItem(
-      'ride.novel.route',
-      JSON.stringify({ kind: 'play', novelId: 'mist-harbor-clocktower', saveId: 'save-err' }),
-    );
 
     globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       const req = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
@@ -671,7 +691,7 @@ describe('NovelApp C-End Dynamic Novel MiniApp UI', () => {
       <RideMotionProvider>
         <TooltipProvider>
           <ToastProvider>
-            <NovelApp sdk={makeSdk()} />
+            <NovelApp sdk={makeSdk('/novels/mist-harbor-clocktower/play/save-err').sdk} />
           </ToastProvider>
         </TooltipProvider>
       </RideMotionProvider>,
@@ -758,16 +778,11 @@ describe('NovelApp C-End Dynamic Novel MiniApp UI', () => {
       return new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 });
     }) as unknown as typeof fetch;
 
-    sessionStorage.setItem(
-      'ride.novel.route',
-      JSON.stringify({ kind: 'play', novelId: 'mist-harbor-clocktower', saveId: 'save-no-model' }),
-    );
-
     render(
       <RideMotionProvider>
         <TooltipProvider>
           <ToastProvider>
-            <NovelApp sdk={makeSdk()} />
+            <NovelApp sdk={makeSdk('/novels/mist-harbor-clocktower/play/save-no-model').sdk} />
           </ToastProvider>
         </TooltipProvider>
       </RideMotionProvider>,
@@ -868,15 +883,6 @@ describe('NovelApp C-End Dynamic Novel MiniApp UI', () => {
     Element.prototype.scrollIntoView = scrollIntoViewSpy;
 
     try {
-      sessionStorage.setItem(
-        'ride.novel.route',
-        JSON.stringify({
-          kind: 'play',
-          novelId: 'mist-harbor-clocktower',
-          saveId: 'save-scroll',
-        }),
-      );
-
       globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
         const req = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
         if (req.op === 'list_models') {
@@ -899,7 +905,7 @@ describe('NovelApp C-End Dynamic Novel MiniApp UI', () => {
         <RideMotionProvider>
           <TooltipProvider>
             <ToastProvider>
-              <NovelApp sdk={makeSdk()} />
+              <NovelApp sdk={makeSdk('/novels/mist-harbor-clocktower/play/save-scroll').sdk} />
             </ToastProvider>
           </TooltipProvider>
         </RideMotionProvider>,
@@ -995,6 +1001,187 @@ describe('NovelApp C-End Dynamic Novel MiniApp UI', () => {
       expect(scrollIntoViewSpy).not.toHaveBeenCalled();
     } finally {
       Element.prototype.scrollIntoView = origScrollIntoView;
+    }
+  });
+
+  it('unwinds NovelApp cleanly with real connectHostBridge and injected subframe_router across Host Back/Forward and push', async () => {
+    const routerPath = path.resolve(
+      process.cwd(),
+      '../../ride-tauri/src/subframe_router.js',
+    );
+    const routerSource = fs.readFileSync(routerPath, 'utf8');
+    const origParentDesc = Object.getOwnPropertyDescriptor(window, 'parent');
+    const origPush = window.history.pushState;
+    const origReplace = window.history.replaceState;
+    const origGo = window.history.go;
+    const origBack = window.history.back;
+    const origForward = window.history.forward;
+    const origLenDesc = Object.getOwnPropertyDescriptor(window.history, 'length');
+    const origStateDesc = Object.getOwnPropertyDescriptor(window.history, 'state');
+
+    const hostMessages: Array<{ type?: string; kind?: string; reqId?: number }> = [];
+    const hostWin = {
+      postMessage: (data: unknown) => {
+        hostMessages.push((data ?? {}) as { type?: string; kind?: string; reqId?: number });
+      },
+    } as unknown as Window;
+
+    Object.defineProperty(window, 'parent', { configurable: true, value: hostWin });
+    const winProxy: Window & typeof globalThis = new Proxy(window, {
+      get(target, prop) {
+        if (prop === 'parent' || prop === 'top') return hostWin;
+        if (prop === 'window' || prop === 'self' || prop === 'globalThis') return winProxy;
+        const val = Reflect.get(target, prop, target);
+        return typeof val === 'function' && !/^[A-Z]/.test(String(prop)) ? val.bind(target) : val;
+      },
+      set(target, prop, val) {
+        return Reflect.set(target, prop, val, target);
+      },
+    });
+
+    const emitFromHost = (data: unknown) => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data,
+          origin: 'http://tauri.localhost',
+          source: hostWin,
+        }),
+      );
+    };
+
+    const user = userEvent.setup();
+    globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
+    const summary = {
+      id: 'mist-harbor-clocktower',
+      title: '雾港钟楼',
+      logline: '雾港悬疑',
+      tags: ['悬疑'],
+      save_count: 1,
+      updated_at: '100',
+    };
+    const save = {
+      save_id: 'save-1',
+      novel_id: summary.id,
+      title: '存档 1',
+      chapter_title: '第一幕',
+      turn_count: 1,
+      model: 'glm-5.4',
+      updated_at: '101',
+    };
+    globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const req = JSON.parse(String(init?.body ?? '{}')) as { op?: string };
+      if (req.op === 'list_novels') {
+        return new Response(
+          JSON.stringify({ ok: true, data: { novels: [summary], recent_saves: [save] } }),
+          { status: 200 },
+        );
+      }
+      if (req.op === 'get_novel') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              novel: {
+                ...summary,
+                premise: '序章',
+                characters: [],
+                chapter_titles: [],
+                genre: '悬疑',
+                tagline: '雾港悬疑',
+                chapter_count: 0,
+                character_count: 0,
+              },
+              saves: [save],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    let sdk: RideModuleSdk | null = null;
+    try {
+      vm.runInNewContext(routerSource, {
+        window: winProxy,
+        document: window.document,
+        URL: window.URL,
+        URLSearchParams: window.URLSearchParams,
+        DOMException: window.DOMException,
+        queueMicrotask: window.queueMicrotask.bind(window),
+      });
+      sdk = connectHostBridge();
+      emitFromHost({ type: 'ride:env', theme: { mode: 'light' }, subPath: '/' });
+
+      render(
+        <RideMotionProvider>
+          <TooltipProvider>
+            <ToastProvider>
+              <NovelApp sdk={sdk} />
+            </ToastProvider>
+          </TooltipProvider>
+        </RideMotionProvider>,
+      );
+
+      // 1. Navigate / -> /novels/:id -> /novels/:id/play/save-1.
+      await user.click(await screen.findByTestId('novel-item-mist-harbor-clocktower'));
+      await screen.findByTestId('novel-cover-card');
+      await user.click(screen.getByTestId('novel-start-play-btn'));
+      await user.click(await screen.findByTestId('novel-save-item-save-1'));
+      await screen.findByTestId('novel-play-screen');
+      expect(sdk.navigation.getSubPath?.()).toBe('/novels/mist-harbor-clocktower/play/save-1');
+      expect(sdk.navigation.canGoBackSubPath?.()).toBe(true);
+
+      // 2. Host Back -> /novels/:id, then Host Forward -> /novels/:id/play/save-1.
+      act(() => {
+        emitFromHost({ type: 'ride:subpath-sync', subPath: '/novels/mist-harbor-clocktower' });
+      });
+      await screen.findByTestId('novel-cover-card');
+      act(() => {
+        emitFromHost({
+          type: 'ride:subpath-sync',
+          subPath: '/novels/mist-harbor-clocktower/play/save-1',
+        });
+      });
+      await screen.findByTestId('novel-play-screen');
+      expect(sdk.navigation.canGoBackSubPath?.()).toBe(true);
+
+      // 3. Unwind twice via in-app goBack -> ends at '/' with canGoBackSubPath() === false.
+      await act(async () => {
+        await sdk!.navigation.goBack();
+      });
+      await screen.findByTestId('novel-cover-card');
+      await act(async () => {
+        await sdk!.navigation.goBack();
+      });
+      await screen.findByTestId('novel-item-mist-harbor-clocktower');
+      expect(sdk.navigation.getSubPath?.()).toBe('/');
+      expect(sdk.navigation.canGoBackSubPath?.()).toBe(false);
+
+      // 4. Host pushes /novels/:id via ride:subpath-sync from '/', then back -> ends at '/' with canGoBackSubPath() === false.
+      act(() => {
+        emitFromHost({ type: 'ride:subpath-sync', subPath: '/novels/mist-harbor-clocktower' });
+      });
+      await screen.findByTestId('novel-cover-card');
+      expect(sdk.navigation.canGoBackSubPath?.()).toBe(true);
+      act(() => {
+        emitFromHost({ type: 'ride:router-back', reqId: 1 });
+      });
+      await screen.findByTestId('novel-item-mist-harbor-clocktower');
+      expect(sdk.navigation.getSubPath?.()).toBe('/');
+      expect(sdk.navigation.canGoBackSubPath?.()).toBe(false);
+    } finally {
+      sdk?.dispose?.();
+      delete (window as Window & { __RIDE_SUBFRAME_ROUTER__?: unknown }).__RIDE_SUBFRAME_ROUTER__;
+      window.history.pushState = origPush;
+      window.history.replaceState = origReplace;
+      window.history.go = origGo;
+      window.history.back = origBack;
+      window.history.forward = origForward;
+      if (origLenDesc) Object.defineProperty(window.history, 'length', origLenDesc);
+      if (origStateDesc) Object.defineProperty(window.history, 'state', origStateDesc);
+      if (origParentDesc) Object.defineProperty(window, 'parent', origParentDesc);
+      window.history.replaceState(null, '', '/');
     }
   });
 });

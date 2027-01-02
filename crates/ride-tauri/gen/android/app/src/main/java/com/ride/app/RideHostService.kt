@@ -147,6 +147,7 @@ class RideHostService : Service() {
     }
     val devUrl = info.optString("devUrl").takeIf { it.isNotBlank() && it != "null" }
     val csp = info.optString("csp").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+    val subframeInitScript = info.optString("subframeInitScript").takeIf { it != "null" }.orEmpty()
     val activeKey = EntrySlotCoordinator.normalizeCentralKey(info.optString("activeCentralKey"))
     val shellBaseUrl = (devUrl ?: RELEASE_SHELL_BASE_URL).trimEnd('/')
     val mismatch = activeKey != EntrySlotCoordinator.normalizeCentralKey(centralKey)
@@ -155,6 +156,7 @@ class RideHostService : Service() {
       shellCsp = csp,
       activeCentralKey = activeKey,
       centralMismatch = mismatch,
+      subframeInitScript = subframeInitScript,
     )
   }
 
@@ -222,6 +224,7 @@ class RideHostService : Service() {
           reply?.writeString(bootstrap.activeCentralKey)
           reply?.writeInt(if (bootstrap.centralMismatch) 1 else 0)
           reply?.writeString(bootstrap.error)
+          reply?.writeString(bootstrap.subframeInitScript)
           true
         }
         RideHostIpc.TX_UNREGISTER_CLIENT -> {

@@ -26,6 +26,7 @@ import { Composer } from './Composer';
 import { useChatModelSelection } from './ModelSelector';
 import { QueuedMessagesCard } from './QueuedMessagesCard';
 import { L2TopBar } from '../shared/L2TopBar';
+import { safeDecodeSegment, useModuleRoute } from '../shared/useModuleRoute';
 import { ModuleConfigView } from '../config/ModuleConfigView';
 import { MiniAppsView } from './MiniAppsView';
 import { useChatComposerActions } from './useChatComposerActions';
@@ -68,9 +69,62 @@ type ConfigTarget =
   | { scope: 'workspace'; section?: string }
   | { scope: 'agent'; agentId: string; fallbackName: string; section?: string };
 
-type ChatSubView =
-  | { kind: 'config'; target: ConfigTarget }
-  | { kind: 'miniapps' };
+type ChatRoute =
+  | { kind: 'chat'; agentId: string | null }
+  | { kind: 'miniapps' }
+  | { kind: 'config'; target: ConfigTarget };
+
+function parseChatSubPath(subPath: string): ChatRoute {
+  const qIdx = subPath.indexOf('?');
+  const pathOnly = qIdx < 0 ? subPath : subPath.slice(0, qIdx);
+  const search = qIdx < 0 ? '' : subPath.slice(qIdx + 1);
+  const params = new URLSearchParams(search);
+  const section = params.get('section')?.trim() || undefined;
+  const parts = pathOnly.split('/').filter(Boolean);
+  if (parts.length === 1 && parts[0] === 'miniapps') {
+    return { kind: 'miniapps' };
+  }
+  if (parts.length === 1 && parts[0] === 'settings') {
+    return { kind: 'config', target: { scope: 'workspace', section } };
+  }
+  if (parts.length === 3 && parts[0] === 'agents' && parts[2] === 'settings') {
+    const agentId = safeDecodeSegment(parts[1]);
+    if (agentId) {
+      return {
+        kind: 'config',
+        target: {
+          scope: 'agent',
+          agentId,
+          fallbackName: params.get('name')?.trim() || agentId,
+          section,
+        },
+      };
+    }
+  }
+  if (parts.length === 2 && parts[0] === 'agents') {
+    const agentId = safeDecodeSegment(parts[1]);
+    if (agentId) return { kind: 'chat', agentId };
+  }
+  return { kind: 'chat', agentId: null };
+}
+
+function formatChatSubPath(route: ChatRoute): string {
+  if (route.kind === 'miniapps') return '/miniapps';
+  if (route.kind === 'config') {
+    const params = new URLSearchParams();
+    if (route.target.section) params.set('section', route.target.section);
+    if (route.target.scope === 'agent') {
+      if (route.target.fallbackName && route.target.fallbackName !== route.target.agentId) {
+        params.set('name', route.target.fallbackName);
+      }
+      const qs = params.toString();
+      return `/agents/${encodeURIComponent(route.target.agentId)}/settings${qs ? `?${qs}` : ''}`;
+    }
+    const qs = params.toString();
+    return `/settings${qs ? `?${qs}` : ''}`;
+  }
+  return route.agentId ? `/agents/${encodeURIComponent(route.agentId)}` : '/';
+}
 
 export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   const { t } = useTranslation();
@@ -104,13 +158,34 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     ensureVisibleRowsLoaded,
   } = useChatSession(showToast);
 
+  const resolveChatParent = useCallback(
+    (rawSubPath: string): string | null => {
+      const parsed = parseChatSubPath(rawSubPath);
+      if (parsed.kind === 'chat') return null;
+      if (parsed.kind === 'config' && parsed.target.scope === 'agent') {
+        return `/agents/${encodeURIComponent(parsed.target.agentId)}`;
+      }
+      return selectedAgentRef.current
+        ? `/agents/${encodeURIComponent(selectedAgentRef.current)}`
+        : '/';
+    },
+    [selectedAgentRef],
+  );
+  const {
+    subPath,
+    direction: routeDirection,
+    pushSubPath,
+    replaceSubPath,
+    goBackSubRoute,
+  } = useModuleRoute(sdk, resolveChatParent);
+  const chatRoute = useMemo(() => parseChatSubPath(subPath), [subPath]);
+
   const [activityCache, setActivityCache] = useState<{
     agentId: string | null;
     open: Record<string, boolean>;
   }>({ agentId: null, open: EMPTY_OPEN_ACTIVITY });
   const [navDrawerOpen, setNavDrawerOpen] = useState(false);
   const [agentDrawerOpen, setAgentDrawerOpen] = useState(false);
-  const [subView, setSubView] = useState<ChatSubView | null>(null);
   const [screenDragging, setScreenDragging] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null);
 
@@ -137,27 +212,34 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     showToast,
   });
 
-  const openModuleConfig = useCallback((section?: string) => {
-    setSubView({ kind: 'config', target: { scope: 'workspace', section } });
-    setNavDrawerOpen(false);
-    setAgentDrawerOpen(false);
-  }, []);
-
-  const openAgentConfig = useCallback(
-    (agent: { id: string; name: string }, section?: string) => {
-      setSubView({
-        kind: 'config',
-        target: {
-          scope: 'agent',
-          agentId: agent.id,
-          fallbackName: agent.name,
-          section,
-        },
-      });
+  const openModuleConfig = useCallback(
+    (section?: string) => {
+      pushSubPath(
+        formatChatSubPath({ kind: 'config', target: { scope: 'workspace', section } }),
+      );
       setNavDrawerOpen(false);
       setAgentDrawerOpen(false);
     },
-    [],
+    [pushSubPath],
+  );
+
+  const openAgentConfig = useCallback(
+    (agent: { id: string; name: string }, section?: string) => {
+      pushSubPath(
+        formatChatSubPath({
+          kind: 'config',
+          target: {
+            scope: 'agent',
+            agentId: agent.id,
+            fallbackName: agent.name,
+            section,
+          },
+        }),
+      );
+      setNavDrawerOpen(false);
+      setAgentDrawerOpen(false);
+    },
+    [pushSubPath],
   );
 
   const resetSendingRef = useRef<() => void>(() => {});
@@ -171,6 +253,50 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     },
     [selectSessionAgent, resetDraftSelection],
   );
+
+  const lastSeenSubPathRef = useRef<string | null>(null);
+  const lastSelfAgentSubPathRef = useRef<string | null>(null);
+  const pendingRouteAgentRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const isInitial = lastSeenSubPathRef.current === null;
+    const subPathChanged = lastSeenSubPathRef.current !== subPath;
+    lastSeenSubPathRef.current = subPath;
+    if (chatRoute.kind !== 'chat') return;
+    const syncToRouteAgent = (targetId: string | null) => {
+      pendingRouteAgentRef.current = targetId;
+      void selectAgent(targetId)
+        .catch((err) => {
+          showToast(err instanceof Error ? err.message : String(err), 'error');
+          if (pendingRouteAgentRef.current === targetId) {
+            replaceSubPath('/');
+          }
+        })
+        .finally(() => {
+          if (pendingRouteAgentRef.current === targetId) {
+            pendingRouteAgentRef.current = null;
+          }
+        });
+    };
+    if (isInitial) {
+      if (chatRoute.agentId !== null && chatRoute.agentId !== selectedAgentRef.current) {
+        syncToRouteAgent(chatRoute.agentId);
+      }
+      return;
+    }
+    if (subPathChanged && subPath !== lastSelfAgentSubPathRef.current) {
+      if (chatRoute.agentId !== selectedAgentRef.current) {
+        syncToRouteAgent(chatRoute.agentId);
+      }
+      return;
+    }
+    if (pendingRouteAgentRef.current !== null) return;
+    const desired = formatChatSubPath({ kind: 'chat', agentId: selectedAgentId });
+    if (subPath !== desired) {
+      lastSelfAgentSubPathRef.current = desired;
+      replaceSubPath(desired);
+    }
+  }, [subPath, chatRoute, selectedAgentId, selectedAgentRef, selectAgent, replaceSubPath, showToast]);
 
   const {
     composerText,
@@ -384,7 +510,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         e.defaultPrevented ||
         navDrawerOpen ||
         agentDrawerOpen ||
-        subView !== null ||
+        chatRoute.kind !== 'chat' ||
         lightboxImage !== null
       ) {
         return;
@@ -401,13 +527,12 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [navDrawerOpen, agentDrawerOpen, subView, lightboxImage, liveState.busy, rpc, showToast]);
+  }, [navDrawerOpen, agentDrawerOpen, chatRoute.kind, lightboxImage, liveState.busy, rpc, showToast]);
 
-  const hasOverlayOrSubView =
-    lightboxImage !== null || navDrawerOpen || agentDrawerOpen || subView !== null;
+  const hasOverlay = lightboxImage !== null || navDrawerOpen || agentDrawerOpen;
 
   useEffect(() => {
-    if (!hasOverlayOrSubView || !sdk.navigation.registerBackHandler) return;
+    if (!hasOverlay || !sdk.navigation.registerBackHandler) return;
     return sdk.navigation.registerBackHandler(() => {
       if (lightboxImage !== null) {
         setLightboxImage(null);
@@ -421,13 +546,9 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         setNavDrawerOpen(false);
         return true;
       }
-      if (subView !== null) {
-        setSubView(null);
-        return true;
-      }
       return false;
     });
-  }, [sdk, hasOverlayOrSubView, lightboxImage, agentDrawerOpen, navDrawerOpen, subView]);
+  }, [sdk, hasOverlay, lightboxImage, agentDrawerOpen, navDrawerOpen]);
 
   const handlePreviewImage = useCallback((src: string, alt?: string) => {
     setLightboxImage({ src, alt });
@@ -447,12 +568,12 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   );
 
   const openMiniApps = useCallback(() => {
-    setSubView({ kind: 'miniapps' });
+    pushSubPath('/miniapps');
     setNavDrawerOpen(false);
     setAgentDrawerOpen(false);
-  }, []);
+  }, [pushSubPath]);
 
-  const configTarget = subView?.kind === 'config' ? subView.target : null;
+  const configTarget = chatRoute.kind === 'config' ? chatRoute.target : null;
   const selectedConfigAgent =
     configTarget?.scope === 'agent'
       ? (agents.find((a) => a.id === configTarget.agentId) ?? null)
@@ -473,7 +594,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   }, [configTarget, selectedConfigAgent, models]);
 
   const pageTransitionKey =
-    subView?.kind === 'miniapps'
+    chatRoute.kind === 'miniapps'
       ? 'miniapps'
       : configTarget
         ? `config:${configTarget.scope}:${configTarget.scope === 'agent' ? configTarget.agentId : 'workspace'}`
@@ -484,15 +605,13 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
       <PageTransition
         transitionKey={pageTransitionKey}
         variant="slide"
-        direction={subView ? 1 : -1}
+        direction={routeDirection}
       >
-        {subView?.kind === 'miniapps' ? (
+        {chatRoute.kind === 'miniapps' ? (
           <MiniAppsView
             sdk={sdk}
             externalRevision={commandsRevision}
-            onBack={() => {
-              setSubView(null);
-            }}
+            onBack={goBackSubRoute}
           />
         ) : configTarget ? (
           <ModuleConfigView
@@ -501,9 +620,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
             agentName={configAgentName}
             initialSection={configTarget.section}
             externalRevision={configExternalRevision}
-            onBack={() => {
-              setSubView(null);
-            }}
+            onBack={goBackSubRoute}
           />
         ) : (
           <div

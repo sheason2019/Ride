@@ -29,6 +29,8 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -136,6 +138,14 @@ abstract class EntryHostActivity : AppCompatActivity() {
         val targetUrl = "${bootstrap.shellBaseUrl}/#/m/$encodedModule$suffix"
         runOnUiThread {
           if (!isFinishing && !isDestroyed) {
+            if (
+              bootstrap.subframeInitScript.isNotBlank() &&
+                WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+            ) {
+              webView?.let { wv ->
+                WebViewCompat.addDocumentStartJavaScript(wv, bootstrap.subframeInitScript, setOf("*"))
+              }
+            }
             webView?.loadUrl(targetUrl)
           }
         }

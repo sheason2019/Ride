@@ -727,7 +727,15 @@ pub fn serve_static_ui_asset(
     raw_path: &str,
     head_only: bool,
 ) -> (u16, &'static str, &'static str, Vec<u8>) {
-    let Some(file_path) = safe_ui_asset_path(Path::new(UI_ASSETS_ROOT), raw_path) else {
+    serve_static_ui_asset_from(Path::new(UI_ASSETS_ROOT), raw_path, head_only)
+}
+
+pub fn serve_static_ui_asset_from(
+    root: &Path,
+    raw_path: &str,
+    head_only: bool,
+) -> (u16, &'static str, &'static str, Vec<u8>) {
+    let Some(file_path) = safe_ui_asset_path(root, raw_path) else {
         return (
             403,
             "text/plain; charset=utf-8",
@@ -746,12 +754,62 @@ pub fn serve_static_ui_asset(
             let body = if head_only { Vec::new() } else { bytes };
             (200, mime, cache, body)
         }
-        Err(e) if e.kind() == ErrorKind::NotFound => (
-            404,
-            "text/plain; charset=utf-8",
-            "no-cache",
-            b"not found".to_vec(),
-        ),
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            let rel_path = raw_path.trim_start_matches('/');
+            let ext = Path::new(rel_path)
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(str::to_ascii_lowercase);
+            let is_spa_route = rel_path != "api"
+                && !rel_path.starts_with("api/")
+                && !rel_path.starts_with("assets/")
+                && !matches!(
+                    ext.as_deref(),
+                    Some(
+                        "html"
+                            | "htm"
+                            | "js"
+                            | "mjs"
+                            | "css"
+                            | "map"
+                            | "json"
+                            | "wasm"
+                            | "png"
+                            | "jpg"
+                            | "jpeg"
+                            | "gif"
+                            | "webp"
+                            | "svg"
+                            | "ico"
+                            | "woff"
+                            | "woff2"
+                            | "txt"
+                    )
+                );
+            if is_spa_route {
+                match std::fs::read(root.join("index.html")) {
+                    Ok(html) => {
+                        let body = if head_only { Vec::new() } else { html };
+                        return (200, "text/html; charset=utf-8", "no-cache", body);
+                    }
+                    Err(index_err) if index_err.kind() == ErrorKind::NotFound => {}
+                    Err(index_err) => {
+                        return (
+                            500,
+                            "text/plain; charset=utf-8",
+                            "no-cache",
+                            format!("asset error: {index_err}").into_bytes(),
+                        );
+                    }
+                }
+            }
+            (
+                404,
+                "text/plain; charset=utf-8",
+                "no-cache",
+                b"not found".to_vec(),
+            )
+        }
         Err(e) => (
             500,
             "text/plain; charset=utf-8",
@@ -779,6 +837,47 @@ mod tests {
         assert_eq!(safe_ui_asset_path(root, "/../main.js"), None);
         assert_eq!(safe_ui_asset_path(root, "/sub\\bad"), None);
         assert_eq!(safe_ui_asset_path(root, "/a\0b"), None);
+    }
+
+    #[test]
+    fn serve_static_ui_asset_falls_back_to_index_for_spa_routes_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("index.html"), b"<html>spa</html>").expect("write index");
+
+        let (status, mime, cache, body) =
+            serve_static_ui_asset_from(dir.path(), "/orders/42", false);
+        assert_eq!(status, 200);
+        assert_eq!(mime, "text/html; charset=utf-8");
+        assert_eq!(cache, "no-cache");
+        assert_eq!(body, b"<html>spa</html>");
+
+        let (head_status, _, _, head_body) =
+            serve_static_ui_asset_from(dir.path(), "/orders/42", true);
+        assert_eq!(head_status, 200);
+        assert!(head_body.is_empty());
+
+        let (dotted_status, _, _, dotted_body) =
+            serve_static_ui_asset_from(dir.path(), "/users/alice.smith", false);
+        assert_eq!(dotted_status, 200);
+        assert_eq!(dotted_body, b"<html>spa</html>");
+
+        let (asset_status, _, _, _) = serve_static_ui_asset_from(dir.path(), "/missing.js", false);
+        assert_eq!(asset_status, 404);
+
+        let (assets_dir_status, _, _, _) =
+            serve_static_ui_asset_from(dir.path(), "/assets/missing", false);
+        assert_eq!(assets_dir_status, 404);
+
+        let (api_root_status, _, _, _) = serve_static_ui_asset_from(dir.path(), "/api", false);
+        assert_eq!(api_root_status, 404);
+
+        let (api_status, _, _, _) = serve_static_ui_asset_from(dir.path(), "/api/missing", false);
+        assert_eq!(api_status, 404);
+
+        std::fs::remove_file(dir.path().join("index.html")).expect("remove index file");
+        std::fs::create_dir(dir.path().join("index.html")).expect("create index dir");
+        let (err_status, _, _, _) = serve_static_ui_asset_from(dir.path(), "/orders/42", false);
+        assert_eq!(err_status, 500);
     }
 
     #[test]

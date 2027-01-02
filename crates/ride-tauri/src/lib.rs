@@ -133,6 +133,8 @@ pub fn run() {
     app.run(handle_run_event);
 }
 
+pub const SUBFRAME_ROUTER_INIT_SCRIPT: &str = include_str!("subframe_router.js");
+
 fn create_main_window(
     app_handle: &tauri::AppHandle,
     activity_id: Option<i32>,
@@ -154,6 +156,7 @@ fn create_main_window(
         // http. Android release and every other platform keep the https secure-context
         // origin from tauri.conf.json.
         .use_https_scheme(cfg!(not(all(target_os = "android", dev))))
+        .initialization_script_for_all_frames(SUBFRAME_ROUTER_INIT_SCRIPT)
         .on_new_window(move |url, _features| {
             if matches!(url.scheme(), "http" | "https")
                 && url.host_str().is_some_and(|host| {
@@ -334,5 +337,25 @@ mod tests {
             !plist.contains("NSAllowsArbitraryLoads"),
             "Info.plist must not disable ATS globally"
         );
+    }
+
+    #[test]
+    fn subframe_router_init_script_guards_host_origins_and_handles_protocol() {
+        let script = super::SUBFRAME_ROUTER_INIT_SCRIPT;
+        for marker in [
+            "__RIDE_SUBFRAME_ROUTER__",
+            "ride:router-ready",
+            "ride:router-back",
+            "ride:router-back-state",
+            "tauri.localhost",
+            "asset.localhost",
+            "ipc.localhost",
+            ".tauri.localhost",
+        ] {
+            assert!(
+                script.contains(marker),
+                "subframe_router.js must contain `{marker}`"
+            );
+        }
     }
 }

@@ -43,10 +43,11 @@ import { resolveModuleEntryUrl } from './state/hostApi';
 import type { HostBridge } from './state/hostBridge';
 import { resolveUiModuleTitle, type SyncedUiModule } from './state/hostTypes';
 import {
+  formatCentralRoute,
   makeModuleAppPath,
   normalizeRoutePath,
-  parseWorkspaceLocation,
-  resolveAppRouteTarget,
+  parseAppPath,
+  parseAppRoute,
 } from './state/moduleRoutes';
 import { installRideBackHandler, useBackHandler } from './state/backStack';
 import { useAppUpdater } from './state/useAppUpdater';
@@ -61,13 +62,6 @@ import {
 } from './state/useWorkspaceTabs';
 
 const SHELL_INFO = { id: 'tauri', version: shellPkg.version } as const;
-
-function parseAppPathLocation(appPath: string) {
-  const qIdx = appPath.indexOf('?');
-  const pathPart = qIdx < 0 ? appPath : appPath.slice(0, qIdx);
-  const searchPart = qIdx < 0 ? '' : appPath.slice(qIdx);
-  return parseWorkspaceLocation(pathPart, searchPart);
-}
 
 function TierLayer({
   topOffsetPx = 0,
@@ -123,6 +117,11 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const contentTopOffsetPx = showDesktopTabs ? DESKTOP_TITLEBAR_HEIGHT_PX : 0;
   const guestWindowChromeTopPx = showDesktopTabs ? 0 : windowChromeTopPx;
 
+  const appRoute = useMemo(
+    () => parseAppRoute(location.pathname, location.search),
+    [location.pathname, location.search],
+  );
+
   const entryBaseModule = useMemo(() => {
     if (!shell.ready || !shell.workspaceLoc) return null;
     return shell.uiModules.find((m) => m.id === shell.workspaceLoc!.moduleId) ?? null;
@@ -153,7 +152,6 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     url: shell.url,
     remoteUrl: shell.remoteUrl,
     ready: shell.ready,
-    booting: shell.booting,
     modules: shell.modules,
     uiModules: shell.uiModules,
     workspaceLoc: shell.workspaceLoc,
@@ -226,6 +224,17 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const resolvingBaseModule =
     canLookupWebTarget && !entryBaseModule && !workspace.openTabMod && !matchingWebTarget?.resolved;
 
+  const isWorkspaceResolving =
+    appRoute.tier === 'workspace' &&
+    !routeBaseModule &&
+    (shell.booting ||
+      (!shell.ready && !shell.error) ||
+      (shell.ready &&
+        shell.moduleSync.phase !== 'error' &&
+        (!shell.uiModulesLoaded ||
+          (!shell.connectionReady && shell.moduleSync.phase !== 'ready'))) ||
+      resolvingBaseModule);
+
   const topFrame =
     showDesktopTabs
       ? (workspace.frames.find((f) => f.id === workspace.activeTabId) ?? null)
@@ -235,28 +244,17 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const activeModule = topFrame?.mod ?? null;
   const currentAppPath = `${location.pathname}${location.search}`;
 
-  const viewKind = useMemo<'central' | 'workspace' | 'not-found'>(() => {
-    const p = location.pathname;
-    if (
-      p === '/' ||
-      p === '/central' ||
-      p === '/central/detail' ||
-      p === '/central/candidates' ||
-      p === '/central/about' ||
-      p === '/central/resources'
-    ) {
+  const viewKind = useMemo<'central' | 'workspace' | 'resolving' | 'not-found'>(() => {
+    if (appRoute.tier === 'root' || appRoute.tier === 'central') {
       return 'central';
     }
-    if (p.startsWith('/central/modules/')) {
-      const rawId = p.slice('/central/modules/'.length);
-      if (!rawId || rawId.includes('/')) return 'not-found';
-      return 'central';
-    }
-    if (shell.workspaceLoc) {
-      return routeBaseModule ? 'workspace' : 'not-found';
+    if (appRoute.tier === 'workspace') {
+      if (routeBaseModule) return 'workspace';
+      if (isWorkspaceResolving) return 'resolving';
+      return 'not-found';
     }
     return 'not-found';
-  }, [location.pathname, shell.workspaceLoc, routeBaseModule]);
+  }, [appRoute.tier, routeBaseModule, isWorkspaceResolving]);
 
   const pendingModuleCount = shell.pendingPermissions.length;
 
@@ -272,10 +270,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
 
   const openModulePermissionSettings = useCallback(
     (moduleId: string, permission?: string) => {
-      const base = `/central/modules/${encodeURIComponent(moduleId)}`;
-      const route = permission
-        ? `${base}?permission=${encodeURIComponent(permission)}`
-        : base;
+      const route = formatCentralRoute({ kind: 'module', moduleId, permission });
       if (dedicatedEntry) {
         focusAndroidMainActivity(route);
         return;
@@ -303,34 +298,30 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     }
   }, [shell.lastPermissionGuide]);
 
-  // Non-tabbed global shortcut (Ctrl/Cmd + ,) for Android/browser mode.
-  const handleFallbackShortcut = useCallback(
-    (e: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey'>): boolean => {
-      if (showDesktopTabs || viewKind !== 'workspace') return false;
-      if (!(e.metaKey || e.ctrlKey) || e.altKey) return false;
-      if (e.key === ',') {
-        workspace.clearStack();
-        shell.openCentralPage(true);
+  const performContainerBack = useCallback(
+    (moveDedicatedToBack = false): boolean => {
+      if (showDesktopTabs) {
+        if (workspace.activeTabId) {
+          return workspace.closeTab(workspace.activeTabId);
+        }
+        workspace.activateCentralTab('/central/detail');
         return true;
       }
-      return false;
-    },
-    [showDesktopTabs, viewKind, shell, workspace],
-  );
-
-  useEffect(() => {
-    if (showDesktopTabs || viewKind !== 'workspace') {
-      return;
-    }
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
-      if (handleFallbackShortcut(e)) {
-        e.preventDefault();
+      if (workspace.popStack()) {
+        return true;
       }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showDesktopTabs, viewKind, handleFallbackShortcut]);
+      if (dedicatedEntry) {
+        if (moveDedicatedToBack) {
+          moveAndroidEntryToBack();
+          return true;
+        }
+        return false;
+      }
+      shell.openCentralPage(true);
+      return true;
+    },
+    [showDesktopTabs, workspace, dedicatedEntry, shell],
+  );
 
   useEffect(() => installRideBackHandler(), []);
 
@@ -338,21 +329,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     if (viewKind !== 'workspace') {
       return false;
     }
-    if (showDesktopTabs) {
-      if (workspace.activeTabId) {
-        return workspace.closeTab(workspace.activeTabId);
-      }
-      workspace.activateCentralTab('/central/detail');
-      return true;
-    }
-    if (workspace.popStack()) {
-      return true;
-    }
-    if (dedicatedEntry) {
-      return false;
-    }
-    shell.openCentralPage(true);
-    return true;
+    return performContainerBack(false);
   });
 
   useEffect(() => {
@@ -492,20 +469,14 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const hostActions: ModuleFrameHostActions = useMemo(
     () => ({
       navigateApp: async (targetRoute, options) => {
-        const resolved = resolveAppRouteTarget(targetRoute);
-        if (!resolved) {
+        const resolved = parseAppPath(targetRoute);
+        if (resolved.tier === 'not-found') {
           if (!showDesktopTabs) workspace.clearStack();
           navigate(normalizeRoutePath(targetRoute));
           return;
         }
-        if (resolved.kind === 'central') {
-          const targetCentralPath = resolved.moduleId
-            ? resolved.permission
-              ? `/central/modules/${encodeURIComponent(resolved.moduleId)}?permission=${encodeURIComponent(resolved.permission)}`
-              : `/central/modules/${encodeURIComponent(resolved.moduleId)}`
-            : resolved.openDetail
-              ? '/central/detail'
-              : '/central';
+        if (resolved.tier === 'root' || resolved.tier === 'central') {
+          const targetCentralPath = resolved.tier === 'root' ? '/central' : resolved.canonicalPath;
           if (dedicatedEntry) {
             focusAndroidMainActivity(targetCentralPath);
             return;
@@ -515,59 +486,41 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
             return;
           }
           workspace.clearStack();
-          shell.openCentralPage(Boolean(resolved.openDetail), resolved.moduleId, resolved.permission);
+          navigate(targetCentralPath);
           return;
         }
+        const targetMod =
+          shell.uiModules.find((m) => m.id === resolved.moduleId) ??
+          workspace.findOpenModule(resolved.moduleId) ??
+          (await shell.bridge.moduleWebTarget?.(resolved.moduleId)) ??
+          null;
+        if (!targetMod) {
+          throw new Error(`Module is not available: ${resolved.moduleId}`);
+        }
+        if (!resolveModuleEntryUrl(targetMod, undefined, resolved.subPath, shell.url)) {
+          throw new Error(`Invalid module route: ${targetRoute}`);
+        }
         if (showDesktopTabs) {
-          const parsed = parseAppPathLocation(resolved.appPath);
-          if (!parsed) {
-            throw new Error(`Invalid module route: ${targetRoute}`);
-          }
-          const targetMod =
-            shell.uiModules.find((m) => m.id === parsed.moduleId) ??
-            workspace.findOpenModule(parsed.moduleId) ??
-            (await shell.bridge.moduleWebTarget?.(parsed.moduleId)) ??
-            null;
-          if (!targetMod) {
-            throw new Error(`Module is not available: ${parsed.moduleId}`);
-          }
-          if (!resolveModuleEntryUrl(targetMod, undefined, parsed.subPath, shell.url)) {
-            throw new Error(`Invalid module route: ${targetRoute}`);
-          }
           workspace.openOrFocusTab({
             mod: targetMod,
-            subPath: parsed.subPath,
+            subPath: resolved.subPath,
             appPath: resolved.appPath,
             customTitle: options?.title?.trim(),
             openerTabId: options?.push ? workspace.activeTabId : null,
           });
           return;
         }
+        const windowTitle =
+          options?.title?.trim() ||
+          (hasOwnModuleTitle(targetMod)
+            ? resolveUiModuleTitle(targetMod, i18n.language)
+            : resolved.moduleId);
         if (options?.push) {
-          const parsed = parseAppPathLocation(resolved.appPath);
-          if (!parsed) {
-            throw new Error(`Invalid module route: ${targetRoute}`);
-          }
-          const targetMod =
-            shell.uiModules.find((m) => m.id === parsed.moduleId) ??
-            (await shell.bridge.moduleWebTarget?.(parsed.moduleId)) ??
-            null;
-          if (!targetMod) {
-            throw new Error(`Module is not available: ${parsed.moduleId}`);
-          }
-          if (!resolveModuleEntryUrl(targetMod, undefined, parsed.subPath, shell.url)) {
-            throw new Error(`Invalid module route: ${targetRoute}`);
-          }
-          const windowTitle =
-            options.title?.trim() ||
-            (hasOwnModuleTitle(targetMod)
-              ? resolveUiModuleTitle(targetMod, i18n.language)
-              : parsed.moduleId);
-          if (!workspace.baseFrame || parsed.moduleId !== workspace.baseFrame.mod.id) {
+          if (!workspace.baseFrame || resolved.moduleId !== workspace.baseFrame.mod.id) {
             const opened = await shell.bridge.openEntryWindow?.({
               centralKey: shell.remoteUrl,
-              moduleId: parsed.moduleId,
-              subPath: parsed.subPath,
+              moduleId: resolved.moduleId,
+              subPath: resolved.subPath,
               title: windowTitle,
             });
             if (opened) {
@@ -575,53 +528,25 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
             }
           }
           if (workspace.baseFrame) {
-            workspace.pushFrame(targetMod, parsed.subPath, resolved.appPath);
+            workspace.pushFrame(targetMod, resolved.subPath, resolved.appPath, options?.title?.trim());
             return;
           }
         }
-        if (dedicatedEntry) {
-          const parsed = parseAppPathLocation(resolved.appPath);
-          if (parsed && parsed.moduleId !== dedicatedEntry.moduleId) {
-            const targetMod =
-              shell.uiModules.find((m) => m.id === parsed.moduleId) ??
-              (await shell.bridge.moduleWebTarget?.(parsed.moduleId)) ??
-              null;
-            const windowTitle =
-              options?.title?.trim() ||
-              (targetMod && hasOwnModuleTitle(targetMod)
-                ? resolveUiModuleTitle(targetMod, i18n.language)
-                : parsed.moduleId);
-            const opened = await shell.bridge.openEntryWindow?.({
-              centralKey: shell.remoteUrl,
-              moduleId: parsed.moduleId,
-              subPath: parsed.subPath,
-              title: windowTitle,
-            });
-            if (opened) {
-              return;
-            }
+        if (dedicatedEntry && resolved.moduleId !== dedicatedEntry.moduleId) {
+          const opened = await shell.bridge.openEntryWindow?.({
+            centralKey: shell.remoteUrl,
+            moduleId: resolved.moduleId,
+            subPath: resolved.subPath,
+            title: windowTitle,
+          });
+          if (opened) {
+            return;
           }
         }
-        workspace.clearStack();
-        navigate(resolved.appPath);
+        workspace.replaceRootFrame(targetMod, resolved.subPath, resolved.appPath);
       },
       goBack: async () => {
-        if (showDesktopTabs) {
-          if (workspace.activeTabId) {
-            workspace.closeTab(workspace.activeTabId);
-          } else {
-            workspace.activateCentralTab('/central/detail');
-          }
-          return;
-        }
-        if (workspace.popStack()) {
-          return;
-        }
-        if (dedicatedEntry) {
-          moveAndroidEntryToBack();
-          return;
-        }
-        shell.openCentralPage(true);
+        performContainerBack(true);
       },
       setTheme: shell.setTheme,
       setLocale: shell.setLocale,
@@ -643,14 +568,15 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       showDesktopTabs,
       i18n.language,
       openModulePermissionSettings,
+      performContainerBack,
     ],
   );
 
   const showDedicatedEntryBoot =
     Boolean(dedicatedEntry) &&
     viewKind !== 'workspace' &&
-    (shell.booting ||
-      resolvingBaseModule ||
+    (isWorkspaceResolving ||
+      shell.booting ||
       (!shell.ready && !shell.error) ||
       (shell.ready && !routeBaseModule && !shell.modulesLoaded));
 
@@ -679,9 +605,18 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
             >
               <ModuleFrame
                 mod={frame.mod}
+                instanceKey={frame.key}
                 subPath={frame.subPath}
                 active={isActive}
-                host={hostActions}
+                host={{
+                  ...hostActions,
+                  onGuestSubPathChange: (nextSubPath, replace) =>
+                    workspace.syncFrameSubPath(frame.key, nextSubPath, replace),
+                  onUnconsumedBack: () => {
+                    if (!isActive) return;
+                    void performContainerBack(true);
+                  },
+                }}
                 themeSnapshot={themeSnapshot}
                 locale={i18n.language}
                 navigationState={navigationState}
@@ -752,6 +687,15 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                   {dedicatedEntry?.title}
                 </p>
               </div>
+            </div>
+          </TierLayer>
+        ) : viewKind === 'resolving' ? (
+          <TierLayer key="tier-workspace-resolving" topOffsetPx={contentTopOffsetPx}>
+            <div
+              data-testid="workspace-resolving-screen"
+              className="flex h-full w-full items-center justify-center p-6"
+            >
+              <ProgressRing size={22} />
             </div>
           </TierLayer>
         ) : viewKind === 'central' ? (

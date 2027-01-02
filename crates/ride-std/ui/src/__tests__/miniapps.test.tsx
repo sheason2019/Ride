@@ -295,4 +295,147 @@ describe('Chat MiniApps navigation & list view', () => {
     });
     expect(screen.queryByTestId('miniapps-empty')).not.toBeInTheDocument();
   });
+
+  it('syncs MiniApps and Module Settings sub-routes through sdk.navigation and unwinds cleanly', async () => {
+    await i18n.changeLanguage('zh');
+    const user = userEvent.setup();
+    const stack: string[] = ['/'];
+    const listeners = new Set<(subPath: string) => void>();
+    const emit = () => {
+      const cur = stack[stack.length - 1] ?? '/';
+      for (const cb of listeners) cb(cur);
+    };
+
+    handle = installHttpApiMock({
+      autoHydrateSnapshot: true,
+      onRpc: async (req, url) => {
+        if (url === '/api/miniapps') return { miniapps: [] };
+        if (req.op === 'snapshot') {
+          return {
+            agents: [],
+            models: [],
+            commands: [],
+            selected: null,
+            live_state: {
+              inbox: [],
+              busy: false,
+              state_label: null,
+              started: false,
+              row_count: 0,
+            },
+          };
+        }
+        return {};
+      },
+    });
+
+    const { sdk } = makeSdk({
+      getSubPath: () => stack[stack.length - 1] ?? '/',
+      navigateSubPath: (subPath, options) => {
+        if (options?.replace) {
+          stack[stack.length - 1] = subPath;
+        } else if (stack[stack.length - 1] !== subPath) {
+          stack.push(subPath);
+        }
+        emit();
+      },
+      subscribeSubPath: (cb) => {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+      goBack: vi.fn().mockImplementation(async () => {
+        if (stack.length > 1) {
+          stack.pop();
+          emit();
+        }
+      }),
+    });
+    renderChat(sdk);
+
+    await user.click(screen.getByTestId('top-fab-drawer-trigger'));
+    await user.click(await screen.findByTestId('nav-drawer-miniapps'));
+    await waitFor(() => {
+      expect(screen.getByTestId('miniapps-screen')).toBeInTheDocument();
+      expect(sdk.navigation.getSubPath?.()).toBe('/miniapps');
+    });
+
+    await user.click(screen.getByTestId('top-fab-back'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('miniapps-screen')).not.toBeInTheDocument();
+      expect(screen.getByTestId('chat-screen')).toBeInTheDocument();
+      expect(sdk.navigation.getSubPath?.()).toBe('/');
+    });
+
+    await user.click(screen.getByTestId('top-fab-drawer-trigger'));
+    await user.click(await screen.findByTestId('nav-drawer-module-config'));
+    await waitFor(() => {
+      expect(screen.getByTestId('module-config-screen')).toBeInTheDocument();
+      expect(sdk.navigation.getSubPath?.()).toBe('/settings');
+    });
+
+    await user.click(screen.getByTestId('top-fab-back'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('module-config-screen')).not.toBeInTheDocument();
+      expect(screen.getByTestId('chat-screen')).toBeInTheDocument();
+      expect(sdk.navigation.getSubPath?.()).toBe('/');
+    });
+  });
+
+  it('toasts and rewinds to / when cold-booting /agents/missing-id fails select', async () => {
+    await i18n.changeLanguage('en');
+    const stack: string[] = ['/agents/missing-id'];
+    const listeners = new Set<(subPath: string) => void>();
+    const emit = () => {
+      const cur = stack[stack.length - 1] ?? '/';
+      for (const cb of listeners) cb(cur);
+    };
+
+    handle = installHttpApiMock({
+      autoHydrateSnapshot: true,
+      onRpc: async (req) => {
+        if (req.op === 'select') {
+          throw new Error('agent not found');
+        }
+        if (req.op === 'snapshot') {
+          return {
+            agents: [],
+            models: [],
+            commands: [],
+            selected: null,
+            live_state: {
+              inbox: [],
+              busy: false,
+              state_label: null,
+              started: false,
+              row_count: 0,
+            },
+          };
+        }
+        return {};
+      },
+    });
+
+    const { sdk } = makeSdk({
+      getSubPath: () => stack[stack.length - 1] ?? '/',
+      canGoBackSubPath: () => stack.length > 1,
+      navigateSubPath: (subPath, options) => {
+        if (options?.replace) {
+          stack[stack.length - 1] = subPath;
+        } else if (stack[stack.length - 1] !== subPath) {
+          stack.push(subPath);
+        }
+        emit();
+      },
+      subscribeSubPath: (cb) => {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+    });
+    renderChat(sdk);
+
+    await waitFor(() => {
+      expect(screen.getByText(/agent not found/)).toBeInTheDocument();
+      expect(sdk.navigation.getSubPath?.()).toBe('/');
+    });
+  });
 });

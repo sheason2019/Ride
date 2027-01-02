@@ -126,6 +126,11 @@ export interface NavigateAppOptions {
   title?: string;
 }
 
+export interface SubPathNavigateOptions {
+  /** Replace the current sub-route entry instead of pushing onto the guest stack. */
+  replace?: boolean;
+}
+
 export interface RideModuleSdk {
   theme: {
     getSnapshot(): RideThemeSnapshot;
@@ -137,6 +142,10 @@ export interface RideModuleSdk {
     getState?(): NavigationStateSnapshot | null;
     subscribeState?(cb: (state: NavigationStateSnapshot) => void): () => void;
     registerBackHandler?(handler: () => boolean): () => void;
+    getSubPath?(): string;
+    canGoBackSubPath?(): boolean;
+    navigateSubPath?(subPath: string, options?: SubPathNavigateOptions): void;
+    subscribeSubPath?(cb: (subPath: string) => void): () => void;
   };
   preferences?: RidePreferencesSdk;
   permissions?: RidePermissionsSdk;
