@@ -6,6 +6,8 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=RIDE_APP_VERSION");
+    println!("cargo:rerun-if-env-changed=RIDE_BUILD_FLAVOR");
     println!("cargo:rerun-if-env-changed=RIDE_BUILD_TIME");
     println!("cargo:rerun-if-env-changed=RIDE_GIT_SHA");
     println!("cargo:rerun-if-env-changed=RIDE_REPO_URL");
@@ -17,13 +19,36 @@ fn main() {
         .unwrap_or_else(|| PathBuf::from("."));
     watch_git_head(&manifest_dir);
 
+    let app_version =
+        non_empty_env("RIDE_APP_VERSION").unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+    let build_flavor = resolve_build_flavor();
     let git_sha = non_empty_env("RIDE_GIT_SHA").unwrap_or_else(|| git_short_sha(&manifest_dir));
     let build_time = non_empty_env("RIDE_BUILD_TIME").unwrap_or_else(current_utc_rfc3339);
     let repo_url = resolve_repo_url();
 
+    println!("cargo:rustc-env=RIDE_APP_VERSION={app_version}");
+    println!("cargo:rustc-env=RIDE_BUILD_FLAVOR={build_flavor}");
     println!("cargo:rustc-env=RIDE_GIT_SHA={git_sha}");
     println!("cargo:rustc-env=RIDE_BUILD_TIME={build_time}");
     println!("cargo:rustc-env=RIDE_REPO_URL={repo_url}");
+}
+
+fn resolve_build_flavor() -> &'static str {
+    if let Some(raw) = non_empty_env("RIDE_BUILD_FLAVOR") {
+        return match raw.to_ascii_lowercase().as_str() {
+            "prod" => "prod",
+            "dev" => "dev",
+            "debug" => "debug",
+            other => {
+                panic!("invalid RIDE_BUILD_FLAVOR `{other}` (expected `prod`, `dev`, or `debug`)")
+            }
+        };
+    }
+    if std::env::var("PROFILE").as_deref() == Ok("debug") {
+        "debug"
+    } else {
+        "prod"
+    }
 }
 
 fn non_empty_env(name: &str) -> Option<String> {

@@ -358,6 +358,7 @@ export type HostEventFrame =
 export interface BuildInfoSnapshot {
   version: string;
   protocol: string;
+  flavor?: BuildFlavor;
   git_sha: string;
   build_time: string;
 }
@@ -412,13 +413,17 @@ export interface AboutReport {
   warnings?: AboutGatherWarning[];
 }
 
-export type UpdateChannel = 'stable' | 'beta';
+export type BuildFlavor = 'prod' | 'dev' | 'debug';
+
+export type UpdateChannel = 'stable' | 'beta' | 'pr';
 
 export type AppUpdateStatus = 'up_to_date' | 'update_available' | 'unsupported_platform';
 
 export interface AppUpdateCheckResult {
   status: AppUpdateStatus;
+  flavor?: BuildFlavor;
   channel: UpdateChannel;
+  pr_number?: number | null;
   current_version: string;
   version?: string | null;
   notes?: string | null;

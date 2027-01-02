@@ -102,14 +102,47 @@ fn fold_machine_id(raw: &str) -> String {
 
 pub use crate::foundation::DEFAULT_PORT;
 
+static DEFAULT_BUILD_FLAVOR: std::sync::OnceLock<crate::build_info::BuildFlavor> =
+    std::sync::OnceLock::new();
+
+/// Pins the process-wide default build flavor (used by `ride-tauri` to align
+/// `RidePaths::default()` with the active Tauri bundle identifier).
+pub fn set_default_build_flavor(flavor: crate::build_info::BuildFlavor) {
+    let _ = DEFAULT_BUILD_FLAVOR.set(flavor);
+}
+
+/// Active default build flavor for path resolution.
+pub fn default_build_flavor() -> crate::build_info::BuildFlavor {
+    DEFAULT_BUILD_FLAVOR
+        .get()
+        .copied()
+        .unwrap_or(crate::build_info::BUILD_FLAVOR)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RidePaths {
     root: PathBuf,
 }
 
+impl RidePaths {
+    pub fn for_flavor(flavor: crate::build_info::BuildFlavor) -> Self {
+        #[cfg(target_os = "android")]
+        {
+            let _ = flavor;
+            // Android's `filesDir` is already isolated per `applicationId`
+            // (`com.ride.app`, `com.ride.app.dev`, `com.ride.app.debug`).
+            Self::new(default_home_dir().join(".ride"))
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Self::new(default_home_dir().join(flavor.home_dir_name()))
+        }
+    }
+}
+
 impl Default for RidePaths {
     fn default() -> Self {
-        Self::new(default_home_dir().join(".ride"))
+        Self::for_flavor(default_build_flavor())
     }
 }
 

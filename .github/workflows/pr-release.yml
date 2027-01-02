@@ -1,0 +1,414 @@
+name: PR Preview Release
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency:
+  group: pr-release-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+  pull-requests: read
+  id-token: write
+  attestations: write
+
+jobs:
+  prepare:
+    if: >-
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login == github.repository_owner &&
+      github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    outputs:
+      pr_number: ${{ steps.info.outputs.pr_number }}
+      version: ${{ steps.info.outputs.version }}
+      tag: ${{ steps.info.outputs.tag }}
+      android_version_code: ${{ steps.info.outputs.android_version_code }}
+      head_sha: ${{ steps.info.outputs.head_sha }}
+      git_sha: ${{ steps.info.outputs.git_sha }}
+      build_time: ${{ steps.info.outputs.build_time }}
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Compute PR SemVer build metadata
+        id: info
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RUN_NUMBER: ${{ github.run_number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          raw_ver=$(node -e "
+            const fs = require('node:fs');
+            const toml = fs.readFileSync('Cargo.toml', 'utf8');
+            const section = toml.split('[workspace.package]')[1] || '';
+            const m = section.match(/^\s*version\s*=\s*\"([0-9]+\.[0-9]+\.[0-9]+)/m);
+            if (!m) process.exit(1);
+            process.stdout.write(m[1]);
+          ")
+          pr_ver="${raw_ver}-pr.${PR_NUMBER}.${RUN_NUMBER}"
+          pr_tag="v${pr_ver}"
+          echo "pr_number=${PR_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "version=${pr_ver}" >> "$GITHUB_OUTPUT"
+          echo "tag=${pr_tag}" >> "$GITHUB_OUTPUT"
+          echo "android_version_code=${RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "head_sha=${HEAD_SHA}" >> "$GITHUB_OUTPUT"
+          echo "git_sha=${HEAD_SHA:0:8}" >> "$GITHUB_OUTPUT"
+          echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+  desktop:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            suffix: macos-arm64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            suffix: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.head_sha }}
+
+      - name: Setup pnpm and Node.js
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: crates/ride-tauri/ui/pnpm-lock.yaml
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: pr-desktop-${{ matrix.suffix }}
+
+      - name: Install frontend dependencies
+        run: pnpm --dir crates/ride-tauri/ui install --frozen-lockfile
+
+      - name: Build Ride Dev desktop bundle (macOS arm64)
+        if: runner.os == 'macOS'
+        shell: bash
+        working-directory: crates/ride-tauri
+        env:
+          RIDE_BUILD_FLAVOR: dev
+          RIDE_APP_VERSION: ${{ needs.prepare.outputs.version }}
+          RIDE_BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
+          RIDE_GIT_SHA: ${{ needs.prepare.outputs.git_sha }}
+          RIDE_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for k in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
+            if [ -z "${!k:-}" ]; then
+              unset "$k"
+            fi
+          done
+          if [ -z "${APPLE_CERTIFICATE:-}" ] && [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            export APPLE_SIGNING_IDENTITY="-"
+          fi
+          VER="${RIDE_APP_VERSION}"
+          EXTRA_ARGS=(
+            --config tauri.dev.conf.json
+            --config "{\"version\":\"${VER}\"}"
+          )
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            EXTRA_ARGS+=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
+          fi
+          node ./ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target aarch64-apple-darwin "${EXTRA_ARGS[@]}"
+          macos_dir="../../target/aarch64-apple-darwin/release/bundle/macos"
+          dmg_dir="../../target/aarch64-apple-darwin/release/bundle/dmg"
+          app_bundle="${macos_dir}/Ride Dev.app"
+          codesign --verify --deep --strict --verbose=2 "$app_bundle"
+          plutil -lint "$app_bundle/Contents/Info.plist"
+          if [ -f "${macos_dir}/Ride Dev.app.tar.gz" ]; then
+            mv "${macos_dir}/Ride Dev.app.tar.gz" "${macos_dir}/Ride-Dev_${VER}_aarch64.app.tar.gz"
+          fi
+          if [ -f "${macos_dir}/Ride Dev.app.tar.gz.sig" ]; then
+            mv "${macos_dir}/Ride Dev.app.tar.gz.sig" "${macos_dir}/Ride-Dev_${VER}_aarch64.app.tar.gz.sig"
+          fi
+          if [ -f "${dmg_dir}/Ride Dev_${VER}_aarch64.dmg" ]; then
+            mv "${dmg_dir}/Ride Dev_${VER}_aarch64.dmg" "${dmg_dir}/Ride-Dev_${VER}_aarch64.dmg"
+          fi
+
+      - name: Build Ride Dev desktop bundle (Windows x86_64)
+        if: runner.os == 'Windows'
+        shell: bash
+        working-directory: crates/ride-tauri
+        env:
+          RIDE_BUILD_FLAVOR: dev
+          RIDE_APP_VERSION: ${{ needs.prepare.outputs.version }}
+          RIDE_BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
+          RIDE_GIT_SHA: ${{ needs.prepare.outputs.git_sha }}
+          RIDE_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for k in TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
+            if [ -z "${!k:-}" ]; then
+              unset "$k"
+            fi
+          done
+          VER="${RIDE_APP_VERSION}"
+          EXTRA_ARGS=(
+            --config tauri.dev.conf.json
+            --config "{\"version\":\"${VER}\"}"
+          )
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            EXTRA_ARGS+=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
+          fi
+          node ./ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target x86_64-pc-windows-msvc --bundles nsis "${EXTRA_ARGS[@]}"
+          nsis_dir="../../target/x86_64-pc-windows-msvc/release/bundle/nsis"
+          if [ -f "${nsis_dir}/Ride Dev_${VER}_x64-setup.exe" ]; then
+            mv "${nsis_dir}/Ride Dev_${VER}_x64-setup.exe" "${nsis_dir}/Ride-Dev_${VER}_x64-setup.exe"
+          fi
+          if [ -f "${nsis_dir}/Ride Dev_${VER}_x64-setup.exe.sig" ]; then
+            mv "${nsis_dir}/Ride Dev_${VER}_x64-setup.exe.sig" "${nsis_dir}/Ride-Dev_${VER}_x64-setup.exe.sig"
+          fi
+
+      - name: Collect desktop installers
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist dist-desktop
+          find "target/${{ matrix.target }}/release/bundle" -type f \( -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.exe' -o -name '*.sig' \) -exec cp {} dist-desktop/ \;
+          test -n "$(ls -A dist-desktop)"
+          mv dist-desktop/* dist/
+          rmdir dist-desktop
+          ls -lh dist/
+
+      - name: Upload desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-desktop-${{ matrix.suffix }}
+          path: dist/*
+
+  tauri-android:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.head_sha }}
+
+      - name: Setup Java 17 and Android SDK/NDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install Android NDK 27.3.13750724
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=${sdk_root}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${sdk_root}" >> "$GITHUB_ENV"
+          sdkmanager_bin="${sdk_root}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$sdkmanager_bin" ]; then
+            sdkmanager_bin=$(find "${sdk_root}/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)
+          fi
+          yes | "$sdkmanager_bin" --licenses >/dev/null || true
+          "$sdkmanager_bin" "ndk;27.3.13750724" "platforms;android-36" "build-tools;35.0.0"
+
+      - name: Setup pnpm and Node.js
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: crates/ride-tauri/ui/pnpm-lock.yaml
+
+      - name: Install Rust Android target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: pr-android-aarch64
+
+      - name: Install frontend dependencies
+        run: pnpm --dir crates/ride-tauri/ui install --frozen-lockfile
+
+      - name: Build Ride Dev Android APK
+        working-directory: crates/ride-tauri
+        env:
+          ANDROID_COMPILE_SDK: "36"
+          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.3.13750724
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.3.13750724
+          RIDE_BUILD_FLAVOR: dev
+          RIDE_APP_VERSION: ${{ needs.prepare.outputs.version }}
+          RIDE_ANDROID_VERSION_CODE: ${{ needs.prepare.outputs.android_version_code }}
+          RIDE_BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
+          RIDE_GIT_SHA: ${{ needs.prepare.outputs.git_sha }}
+          RIDE_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: >-
+          node ./ui/node_modules/@tauri-apps/cli/tauri.js android build --ci --apk --target aarch64
+          --config tauri.dev.conf.json
+          --config "{\"version\":\"${RIDE_APP_VERSION}\"}"
+
+      - name: Sign and collect Android APK
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          raw_apk=$(find crates/ride-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | sort | head -n 1)
+          if [ -z "$raw_apk" ]; then
+            echo "No APK produced by tauri android build" >&2
+            exit 1
+          fi
+
+          build_tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$build_tools/zipalign" -P 16 -f -v 4 "$raw_apk" /tmp/ride-dev-aligned.apk
+
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/ride-dev-release.keystore
+            ks_path="/tmp/ride-dev-release.keystore"
+            ks_pass="$ANDROID_KEYSTORE_PASSWORD"
+            key_alias="$ANDROID_KEY_ALIAS"
+            key_pass="$ANDROID_KEY_PASSWORD"
+            out_apk="dist/Ride-Dev-${RELEASE_TAG}-android-arm64.apk"
+          else
+            ks_path="/tmp/ride-dev-debug.keystore"
+            ks_pass="android"
+            key_alias="androiddebugkey"
+            key_pass="android"
+            keytool -genkeypair -noprompt \
+              -keystore "$ks_path" \
+              -storepass "$ks_pass" \
+              -alias "$key_alias" \
+              -keypass "$key_pass" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Ride Dev CI Key,O=Ride,C=US"
+            out_apk="dist/Ride-Dev-${RELEASE_TAG}-android-arm64-debugsigned.apk"
+          fi
+
+          "$build_tools/apksigner" sign \
+            --ks "$ks_path" \
+            --ks-pass "pass:${ks_pass}" \
+            --ks-key-alias "$key_alias" \
+            --key-pass "pass:${key_pass}" \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "$out_apk" \
+            /tmp/ride-dev-aligned.apk
+
+          "$build_tools/apksigner" verify --verbose "$out_apk"
+          rm -f "${out_apk}.idsig" /tmp/ride-dev-aligned.apk /tmp/ride-dev-release.keystore /tmp/ride-dev-debug.keystore
+          ls -lh dist/
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-android-apk
+          path: dist/*
+
+  publish:
+    needs: [prepare, desktop, tauri-android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download PR artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Compute SHA-256 checksums
+        run: |
+          set -euo pipefail
+          test -n "$(ls -A dist)"
+          cd dist
+          rm -f SHA256SUMS.txt
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Attest build provenance
+        if: github.event.repository.private == false
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/*
+
+      - name: Publish PR Pre-release and prune superseded builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
+          PR_TAG: ${{ needs.prepare.outputs.tag }}
+          HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
+          GIT_SHA: ${{ needs.prepare.outputs.git_sha }}
+          BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          set -euo pipefail
+          state=$(gh pr view "$PR_NUMBER" --repo "${{ github.repository }}" --json state --jq .state)
+          if [ "$state" != "OPEN" ]; then
+            echo "PR #${PR_NUMBER} is ${state}; skipping pre-release publish."
+            exit 0
+          fi
+
+          {
+            echo "## Ride Dev — PR #${PR_NUMBER} (${PR_TAG})"
+            echo ""
+            echo "- Pull Request: ${PR_URL} (${PR_TITLE})"
+            echo "- Commit: \`${GIT_SHA}\`"
+            echo "- Build time: \`${BUILD_TIME}\`"
+            echo "- Flavor: \`dev\` (\`com.ride.app.dev\`, desktop home \`~/.ride-dev\`)"
+            echo "- Update channel: isolated to PR #${PR_NUMBER} builds only; automatically deleted when this PR is merged or closed."
+          } > /tmp/pr-release-notes.md
+
+          gh release create "$PR_TAG" dist/* \
+            --repo "${{ github.repository }}" \
+            --target "$HEAD_SHA" \
+            --title "PR #${PR_NUMBER} (${PR_TAG})" \
+            --notes-file /tmp/pr-release-notes.md \
+            --prerelease \
+            --latest=false
+
+          # Remove superseded pre-releases for this same PR so only the newest build remains.
+          old_tags=$(gh release list --repo "${{ github.repository }}" --limit 100 --json tagName --jq '.[].tagName' \
+            | grep -E "^v[0-9]+\.[0-9]+\.[0-9]+-pr\.${PR_NUMBER}\.[0-9]+$" \
+            | grep -Fxv "$PR_TAG" || true)
+          for old in $old_tags; do
+            echo "Pruning superseded PR release: ${old}"
+            gh release delete "$old" --repo "${{ github.repository }}" --yes --cleanup-tag || true
+          done

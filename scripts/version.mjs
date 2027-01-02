@@ -290,11 +290,16 @@ function cmdCheck(root) {
   );
 }
 
+function isPrPreviewVersion(version) {
+  const parsed = parseSemver(version);
+  return Boolean(parsed && parsed.prerelease.length > 0 && String(parsed.prerelease[0]).toLowerCase() === "pr");
+}
+
 function extractTagVersion(tagName) {
   let m = tagName.match(/^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/);
-  if (m && parseSemver(m[1])) return m[1];
+  if (m && parseSemver(m[1]) && !isPrPreviewVersion(m[1])) return m[1];
   m = tagName.match(/^ride-std(?:-[a-z0-9-]+)?-v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/);
-  if (m && parseSemver(m[1])) return m[1];
+  if (m && parseSemver(m[1]) && !isPrPreviewVersion(m[1])) return m[1];
   return null;
 }
 

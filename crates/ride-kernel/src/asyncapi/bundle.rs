@@ -43,7 +43,7 @@ pub fn default_oci_cache_dir() -> Option<PathBuf> {
     }
     Some(
         PathBuf::from(trimmed)
-            .join(".ride")
+            .join(crate::host::default_build_flavor().home_dir_name())
             .join("cache")
             .join("asyncapi-oci"),
     )

@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Ride",
+  "productName": "Ride Debug",
   "version": "0.1.2-rc.3",
-  "identifier": "com.ride.app",
+  "identifier": "com.ride.app.debug",
   "build": {
     "beforeDevCommand": {
       "script": "pnpm --filter @ride/shell dev",
@@ -53,17 +53,11 @@
     ],
     "macOS": {
       "entitlements": "entitlements.plist"
-    },
-    "android": {
-      "debugApplicationIdSuffix": ".debug"
     }
   },
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDMyOTlDMjM1QkRBNDU4MjEKUldRaFdLUzlOY0taTW1adXVNVFpNMk5qcWY2bmtKR2RXT1RzemJGVXFYUmFvWitCeGZuRlZwRFIK",
-      "endpoints": [
-        "https://github.com/sheason2019/Ride/releases/latest/download/latest.json"
-      ],
       "windows": {
         "installMode": "passive"
       }

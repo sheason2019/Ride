@@ -137,7 +137,7 @@ fn create_main_window(
     app_handle: &tauri::AppHandle,
     activity_id: Option<i32>,
 ) -> tauri::Result<tauri::WebviewWindow> {
-    let window_config =
+    let mut window_config =
         app_handle
             .config()
             .app
@@ -147,6 +147,15 @@ fn create_main_window(
             .ok_or(tauri::Error::InvalidWebviewUrl(
                 "tauri.conf.json declares no window",
             ))?;
+    if let Some(product_name) = app_handle
+        .config()
+        .product_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        window_config.title = product_name.to_string();
+    }
     let opener_app = app_handle.clone();
     let builder = tauri::WebviewWindowBuilder::from_config(app_handle, &window_config)?
         // Android dev proxies the Vite server through the tauri custom protocol; an https

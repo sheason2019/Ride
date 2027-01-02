@@ -13,8 +13,16 @@ import {
   formatCjkSpacing,
   useSlidingPill,
 } from '@ride/ui';
-import type { HostFailure, UpdateChannel } from '../../state/hostTypes';
+import type { BuildInfoSnapshot, HostFailure, UpdateChannel } from '../../state/hostTypes';
 import type { AppUpdaterController } from '../../state/useAppUpdater';
+
+function parsePrNumberFromVersion(version?: string | null): number | null {
+  if (!version) return null;
+  const match = /-pr\.(\d+)(?:\.|$)/i.exec(version.trim());
+  if (!match) return null;
+  const parsed = Number.parseInt(match[1], 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
@@ -100,11 +108,22 @@ function UpdateChannelToggle({
   );
 }
 
-export function AppUpdateSection({ updater }: { updater: AppUpdaterController }) {
+export function AppUpdateSection({
+  updater,
+  peer,
+}: {
+  updater: AppUpdaterController;
+  peer?: BuildInfoSnapshot | null;
+}) {
   const { t } = useTranslation();
   if (!updater.supported) return null;
 
   const { phase, busy, channel, result, progress, error, availableVersion } = updater;
+  const effectiveFlavor = result?.flavor ?? peer?.flavor;
+  const effectiveVersion = result?.current_version ?? peer?.version;
+  const prNumber = result?.pr_number ?? parsePrNumberFromVersion(effectiveVersion);
+  const isDebugFlavor = effectiveFlavor === 'debug';
+  const isPrFlavor = effectiveFlavor === 'dev' || channel === 'pr' || prNumber !== null;
   const releasePageUrl = result?.release_page_url ?? 'https://github.com/sheason2019/Ride/releases';
 
   const percent =
@@ -119,7 +138,9 @@ export function AppUpdateSection({ updater }: { updater: AppUpdaterController })
     phase === 'restarting';
 
   let statusLine = t('updateStatusIdle');
-  if (phase === 'checking') {
+  if (isDebugFlavor) {
+    statusLine = t('updateStatusDebugDisabled');
+  } else if (phase === 'checking') {
     statusLine = t('updateStatusChecking');
   } else if (phase === 'up_to_date') {
     statusLine = t('updateStatusUpToDate');
@@ -200,36 +221,55 @@ export function AppUpdateSection({ updater }: { updater: AppUpdaterController })
         </div>
       ) : null}
 
-      <div className="flex min-h-[52px] flex-wrap items-center justify-between gap-3 px-4 py-2.5">
-        <div className="min-w-0">
-          <div className="text-xs font-medium text-foreground">{t('updateChannelLabel')}</div>
-          <div className="mt-0.5 text-[11px] text-muted-foreground">
-            {channel === 'beta' ? t('updateChannelBetaHint') : t('updateChannelStableHint')}
+      {!isDebugFlavor ? (
+        <div className="flex min-h-[52px] flex-wrap items-center justify-between gap-3 px-4 py-2.5">
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-foreground">{t('updateChannelLabel')}</div>
+            <div className="mt-0.5 text-[11px] text-muted-foreground">
+              {isPrFlavor
+                ? prNumber !== null
+                  ? formatCjkSpacing(t('updateChannelPrHint', { pr: prNumber }))
+                  : t('updateChannelPrUnknownHint')
+                : channel === 'beta'
+                  ? t('updateChannelBetaHint')
+                  : t('updateChannelStableHint')}
+            </div>
           </div>
+          {isPrFlavor ? (
+            <Badge
+              variant="glass"
+              data-testid="about-update-channel-pr"
+              className="font-mono tabular-nums"
+            >
+              {prNumber !== null ? `PR #${prNumber}` : t('updateChannelPr')}
+            </Badge>
+          ) : (
+            <UpdateChannelToggle
+              value={channel === 'beta' ? 'beta' : 'stable'}
+              disabled={busy}
+              onChange={(next) => {
+                if (next !== channel) {
+                  void updater.selectChannel(next);
+                }
+              }}
+            />
+          )}
         </div>
-        <UpdateChannelToggle
-          value={channel}
-          disabled={busy}
-          onChange={(next) => {
-            if (next !== channel) {
-              void updater.selectChannel(next);
-            }
-          }}
-        />
-      </div>
+      ) : null}
 
       <div className="flex flex-col gap-3 px-4 py-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex min-w-0 flex-1 items-center gap-2 text-xs text-foreground">
-            {phase === 'checking' || isProgressPhase ? (
+            {!isDebugFlavor && (phase === 'checking' || isProgressPhase) ? (
               <ProgressRing size={14} className="shrink-0" />
-            ) : phase === 'up_to_date' || phase === 'android_installer_started' ? (
+            ) : !isDebugFlavor &&
+              (phase === 'up_to_date' || phase === 'android_installer_started') ? (
               <CheckCircle2
                 size={14}
                 className="shrink-0 text-emerald-600 dark:text-emerald-400"
                 aria-hidden="true"
               />
-            ) : phase === 'android_permission_required' ? (
+            ) : !isDebugFlavor && phase === 'android_permission_required' ? (
               <ShieldAlert
                 size={14}
                 className="shrink-0 text-amber-600 dark:text-amber-400"
@@ -241,53 +281,55 @@ export function AppUpdateSection({ updater }: { updater: AppUpdaterController })
             </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
-            {(phase === 'available' ||
-              phase === 'android_permission_required' ||
-              phase === 'android_installer_started' ||
-              phase === 'error') &&
-            result?.status === 'update_available' &&
-            result.can_install_in_app ? (
-              <Button
-                variant="cobalt"
-                size="sm"
-                data-testid="about-update-install-btn"
-                disabled={busy}
-                leadingIcon={<Download size={13} aria-hidden="true" />}
-                onClick={() => void updater.installUpdate()}
-              >
-                {phase === 'android_permission_required'
-                  ? t('updateContinueInstallAction')
-                  : t('updateInstallAction')}
-              </Button>
-            ) : null}
+          {!isDebugFlavor ? (
+            <div className="flex shrink-0 items-center gap-2">
+              {(phase === 'available' ||
+                phase === 'android_permission_required' ||
+                phase === 'android_installer_started' ||
+                phase === 'error') &&
+              result?.status === 'update_available' &&
+              result.can_install_in_app ? (
+                <Button
+                  variant="cobalt"
+                  size="sm"
+                  data-testid="about-update-install-btn"
+                  disabled={busy}
+                  leadingIcon={<Download size={13} aria-hidden="true" />}
+                  onClick={() => void updater.installUpdate()}
+                >
+                  {phase === 'android_permission_required'
+                    ? t('updateContinueInstallAction')
+                    : t('updateInstallAction')}
+                </Button>
+              ) : null}
 
-            {phase === 'unsupported' || (phase === 'available' && !result?.can_install_in_app) ? (
-              <a
-                href={releasePageUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                data-testid="about-update-release-link"
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-glass-control px-3 text-xs font-medium text-foreground transition-colors hover:bg-glass-control-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-              >
-                <span>{t('updateOpenReleasePage')}</span>
-                <ExternalLink size={12} aria-hidden="true" />
-              </a>
-            ) : null}
+              {phase === 'unsupported' || (phase === 'available' && !result?.can_install_in_app) ? (
+                <a
+                  href={releasePageUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="about-update-release-link"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-glass-control px-3 text-xs font-medium text-foreground transition-colors hover:bg-glass-control-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                >
+                  <span>{t('updateOpenReleasePage')}</span>
+                  <ExternalLink size={12} aria-hidden="true" />
+                </a>
+              ) : null}
 
-            {!isProgressPhase ? (
-              <Button
-                variant="tonal"
-                size="sm"
-                data-testid="about-update-check-btn"
-                disabled={busy}
-                leadingIcon={<RefreshCw size={13} aria-hidden="true" />}
-                onClick={() => void updater.checkForUpdates({ silent: false })}
-              >
-                {t('updateCheckAction')}
-              </Button>
-            ) : null}
-          </div>
+              {!isProgressPhase ? (
+                <Button
+                  variant="tonal"
+                  size="sm"
+                  data-testid="about-update-check-btn"
+                  disabled={busy}
+                  leadingIcon={<RefreshCw size={13} aria-hidden="true" />}
+                  onClick={() => void updater.checkForUpdates({ silent: false })}
+                >
+                  {t('updateCheckAction')}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
         </div>
 
         {isProgressPhase ? (

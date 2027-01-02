@@ -483,6 +483,130 @@ describe('App updater (channels, badges, desktop & Android install flows)', () =
       expect(screen.getByTestId('about-update-status')).toHaveTextContent('Restarting Ride');
     });
   });
+
+  it('renders isolated PR badge in dev flavor without Stable/Beta toggle', async () => {
+    const user = userEvent.setup();
+    const devBridge = makeBridge({
+      appUpdateCheck: vi.fn().mockResolvedValue({
+        status: 'update_available',
+        flavor: 'dev',
+        channel: 'pr',
+        pr_number: 23,
+        current_version: '0.1.2-pr.23.42',
+        version: '0.1.2-pr.23.45',
+        release_page_url: 'https://github.com/sheason2019/Ride/releases/tag/v0.1.2-pr.23.45',
+        can_install_in_app: true,
+      }),
+    });
+
+    render(<App bridge={devBridge} />);
+    await waitFor(
+      () => {
+        expect(screen.getByTestId('central-settings-update-dot')).toBeInTheDocument();
+      },
+      { timeout: 3000 },
+    );
+    await user.click(screen.getByTestId('central-settings-btn'));
+    await user.click(screen.getByTestId('settings-open-about-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('about-update-channel-pr')).toHaveTextContent('PR #23');
+    });
+    expect(screen.queryByTestId('about-update-channel-group')).not.toBeInTheDocument();
+    expect(screen.getByTestId('about-update-install-btn')).toBeInTheDocument();
+  });
+
+  it('disables updates cleanly in local debug flavor', async () => {
+    const user = userEvent.setup();
+    const debugBridge = makeBridge({
+      appUpdateCheck: vi.fn().mockResolvedValue({
+        status: 'unsupported_platform',
+        flavor: 'debug',
+        channel: 'stable',
+        current_version: '0.1.2-rc.3',
+        release_page_url: 'https://github.com/sheason2019/Ride/releases',
+        can_install_in_app: false,
+      }),
+    });
+
+    render(<App bridge={debugBridge} />);
+    await user.click(await screen.findByTestId('central-settings-btn'));
+    await user.click(screen.getByTestId('settings-open-about-btn'));
+    await waitFor(
+      () => {
+        expect(screen.getByTestId('about-update-status')).toHaveTextContent('Local debug build');
+      },
+      { timeout: 3000 },
+    );
+    expect(screen.queryByTestId('about-update-channel-group')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('about-update-check-btn')).not.toBeInTheDocument();
+  });
+
+  it('keeps isolated PR #23 badge and hides Stable/Beta toggle when dev update check fails offline', async () => {
+    const user = userEvent.setup();
+    const offlineDevBridge = makeBridge({
+      aboutInfo: vi.fn().mockResolvedValue({
+        app_license: 'MIT',
+        peer: {
+          version: '0.1.2-pr.23.42',
+          protocol: '0.1.2',
+          flavor: 'dev',
+          git_sha: 'abc12345',
+          build_time: '2027-01-02T00:00:00Z',
+        },
+        sources: [],
+        license_groups: [],
+        total_dependencies: 0,
+      }),
+      appUpdateCheck: vi.fn().mockRejectedValue({
+        code: 'update_network',
+        message: 'offline',
+      }),
+    });
+
+    render(<App bridge={offlineDevBridge} />);
+    await user.click(await screen.findByTestId('central-settings-btn'));
+    await user.click(screen.getByTestId('settings-open-about-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('about-update-channel-pr')).toHaveTextContent('PR #23');
+    });
+    expect(screen.queryByTestId('about-update-channel-group')).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId('about-update-check-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('about-update-error')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('about-update-channel-pr')).toHaveTextContent('PR #23');
+    expect(screen.queryByTestId('about-update-channel-group')).not.toBeInTheDocument();
+  });
+
+  it('immediately renders debug disabled state from peer BuildInfo before appUpdateCheck resolves', async () => {
+    const user = userEvent.setup();
+    const pendingDebugBridge = makeBridge({
+      aboutInfo: vi.fn().mockResolvedValue({
+        app_license: 'MIT',
+        peer: {
+          version: '0.1.2-rc.3',
+          protocol: '0.1.2',
+          flavor: 'debug',
+          git_sha: 'abc12345',
+          build_time: '2027-01-02T00:00:00Z',
+        },
+        sources: [],
+        license_groups: [],
+        total_dependencies: 0,
+      }),
+      appUpdateCheck: vi.fn().mockReturnValue(new Promise(() => {})),
+    });
+
+    render(<App bridge={pendingDebugBridge} />);
+    await user.click(await screen.findByTestId('central-settings-btn'));
+    await user.click(screen.getByTestId('settings-open-about-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('about-update-status')).toHaveTextContent('Local debug build');
+    });
+    expect(screen.queryByTestId('about-update-channel-group')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('about-update-check-btn')).not.toBeInTheDocument();
+  });
 });
 
 describe('hostApi.appUpdateInstall Android apk_ready handoff', () => {

@@ -208,8 +208,9 @@ pub async fn module_version_json(state: &HostState) -> Value {
         },
         None => None,
     };
+    let peer_build = ride_kernel::BuildInfo::current();
     json!({
-        "peer": ride_kernel::BUILD_INFO,
+        "peer": peer_build,
         "central": central,
     })
 }
@@ -220,15 +221,12 @@ pub async fn module_version(state: State<'_, HostState>) -> Result<Value, Failur
 }
 
 pub async fn about_info_inner(state: &HostState) -> ride_kernel::AboutReport {
+    let peer_build = ride_kernel::BuildInfo::current();
     let Some(peer) = state.optional_peer() else {
         return ride_kernel::about::build_about_report(
-            ride_kernel::BUILD_INFO,
+            peer_build,
             None,
-            (
-                "host/tauri",
-                ride_kernel::BUILD_INFO.version,
-                HOST_TAURI_LICENSES,
-            ),
+            ("host/tauri", peer_build.version, HOST_TAURI_LICENSES),
             &[],
             Vec::new(),
         );
@@ -306,13 +304,9 @@ pub async fn about_info_inner(state: &HostState) -> ride_kernel::AboutReport {
     };
 
     ride_kernel::about::build_about_report(
-        ride_kernel::BUILD_INFO,
+        peer_build,
         central,
-        (
-            "host/tauri",
-            ride_kernel::BUILD_INFO.version,
-            HOST_TAURI_LICENSES,
-        ),
+        ("host/tauri", peer_build.version, HOST_TAURI_LICENSES),
         &module_licenses,
         warnings,
     )

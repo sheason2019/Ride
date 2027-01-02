@@ -23,6 +23,7 @@ impl Assets<Wry> for SharedAssets {
 }
 
 struct PreparedTauriContext {
+    flavor: ride_kernel::BuildFlavor,
     #[cfg(target_os = "android")]
     assets: Arc<Box<dyn Assets<Wry>>>,
     #[cfg(target_os = "android")]
@@ -37,6 +38,7 @@ static PREPARED_CONTEXT: OnceLock<PreparedTauriContext> = OnceLock::new();
 fn prepared_context() -> &'static PreparedTauriContext {
     PREPARED_CONTEXT.get_or_init(|| {
         let mut ctx = tauri::generate_context!();
+        let flavor = ride_kernel::BuildFlavor::from_tauri_identifier(&ctx.config().identifier);
         let placeholder: Box<dyn Assets<Wry>> = Box::new(EmptyAssets);
         let original = ctx.set_assets(placeholder);
         let shared = Arc::new(original);
@@ -56,6 +58,7 @@ fn prepared_context() -> &'static PreparedTauriContext {
             .as_ref()
             .map(ToString::to_string);
         PreparedTauriContext {
+            flavor,
             #[cfg(target_os = "android")]
             assets: shared,
             #[cfg(target_os = "android")]
@@ -65,6 +68,10 @@ fn prepared_context() -> &'static PreparedTauriContext {
             context: Mutex::new(Some(ctx)),
         }
     })
+}
+
+pub fn app_build_flavor() -> ride_kernel::BuildFlavor {
+    prepared_context().flavor
 }
 
 struct EmptyAssets;

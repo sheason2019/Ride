@@ -44,6 +44,7 @@ const STARTUP_SILENT_CHECK_DELAY_MS = 1200;
 
 export function inferDefaultUpdateChannel(version?: string | null): UpdateChannel {
   const trimmed = version?.trim() ?? '';
+  if (/-pr\.\d+/i.test(trimmed)) return 'pr';
   return trimmed.includes('-') ? 'beta' : 'stable';
 }
 
@@ -73,7 +74,9 @@ export function useAppUpdater({
   activeChannelRef.current = channelPref;
 
   const resolvedChannel: UpdateChannel =
-    channelPref ?? result?.channel ?? inferDefaultUpdateChannel(result?.current_version);
+    result?.flavor === 'dev' || result?.channel === 'pr'
+      ? 'pr'
+      : (channelPref ?? result?.channel ?? inferDefaultUpdateChannel(result?.current_version));
 
   const busy =
     phase === 'checking' ||
